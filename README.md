@@ -5,7 +5,7 @@
 
 Minimal, modular operating system written in pure NASM x86-64 assembly. It boots directly into 64-bit long mode via UEFI, allocates a GOP back buffer, exits Boot Services, and runs a smooth 3D spinning cube demo with `SwanOS` text.
 
-> **Pure assembly, zero C runtime.** Tested on WSL 2 Debian (trixie) with `qemu-system-x86_64` `10.0.13`, `nasm` `2.16.03`, `ovmf`, and `mtools` at `1280×800`. Expected to work on other x86-64 Linux hosts with the same toolchain and OVMF firmware paths.
+> **Pure assembly today, zero C runtime** (C/C++ planned for the future). Tested on WSL 2 Debian (trixie) with `qemu-system-x86_64` `10.0.13`, `nasm` `2.16.03`, `ovmf`, and `mtools` at `1280×800`. Expected to work on other x86-64 Linux hosts with the same toolchain and OVMF firmware paths.
 
 ## Install & Usage
 
@@ -35,7 +35,7 @@ SwanOS clears the screen to `#10141C`, renders centered `SwanOS` text in `#F2F5F
 
 ## Goals
 
-SwanOS starts minimal today, with the long-term goal of growing into a desktop OS featuring:
+SwanOS starts in pure assembly today, with plans to use C/C++ in the future as it grows into a desktop OS featuring:
 
 - **GUI** — modern, minimalistic graphical interface.
 - **Apps** — native desktop applications.
