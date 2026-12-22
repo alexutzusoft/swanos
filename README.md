@@ -1,9 +1,9 @@
 > [!IMPORTANT]
-> SwanOS is an early prototype. It only prints `Hello, SwanOS!` to the screen and halts the CPU (`cli; hlt`).
+> SwanOS is an early prototype. It boots into 64-bit long mode and renders a double-buffered spinning 3D cube with `SwanOS` centered below it at ~60 FPS.
 
 # SwanOS — bare-metal assembly OS (**UEFI x86-64**)
 
-Minimal, modular operating system written in pure NASM x86-64 assembly. It boots directly into 64-bit long mode via UEFI, exits Boot Services, draws `Hello, SwanOS!` to the GOP framebuffer, and pauses cleanly.
+Minimal, modular operating system written in pure NASM x86-64 assembly. It boots directly into 64-bit long mode via UEFI, allocates a GOP back buffer, exits Boot Services, and runs a smooth 3D spinning cube demo with `SwanOS` text.
 
 > **Pure assembly, zero C runtime.** Tested on WSL 2 Debian (trixie) with `qemu-system-x86_64` `10.0.13`, `nasm` `2.16.03`, `ovmf`, and `mtools` at `1280×800`. Expected to work on other x86-64 Linux hosts with the same toolchain and OVMF firmware paths.
 
@@ -27,7 +27,7 @@ Run the default target from the repository root to build `build/swanos.img` and 
 make run
 ```
 
-SwanOS clears the screen to `#10141C`, renders `Hello, SwanOS!` in `#F2F5F9` at `(32, 32)` using a 2× scaled `8×8` bitmap font, and halts the CPU. Close the QEMU window to exit.
+SwanOS clears the screen to `#10141C`, renders centered `SwanOS` text in `#F2F5F9` (`4×` scaled `8×8` bitmap font), and animates a shaded, back-face culled 3D cube with crisp `#C6E2FF` edges using double buffering and PIT Channel 2 frame pacing (~60 FPS). Close the QEMU window to exit.
 
 - **No QEMU window opens:** Confirm `DISPLAY` or `WAYLAND_DISPLAY` is set (WSLg must be active in WSL 2).
 - **Missing OVMF firmware error:** Check that `/usr/share/OVMF/OVMF_CODE_4M.fd` and `/usr/share/OVMF/OVMF_VARS_4M.fd` exist, or override `OVMF_CODE` and `OVMF_VARS` on the `make` command line.
@@ -52,11 +52,13 @@ SwanOS starts minimal today, with the long-term goal of growing into a desktop O
 | `src/version.inc` | Single source of truth for `SWANOS_VERSION` and numeric version macros. |
 | `src/boot/efi_defs.inc` | UEFI struct offsets, status codes, and `BootInfo` layout. |
 | `src/boot/efi_header.asm` | Pure NASM PE32+ header emitting `BOOTX64.EFI` with `nasm -f bin`. |
-| `src/boot/boot.asm` | `efi_main` entry: locates GOP, exits Boot Services, calls `kernel_main`. |
-| `src/kernel/kernel.asm` | Kernel entry: initializes framebuffer, prints greeting, enters `cli; hlt`. |
-| `src/drivers/framebuffer.asm` | GOP linear framebuffer driver supporting RGBX and BGRX layouts. |
+| `src/boot/boot.asm` | `efi_main` entry: locates GOP, allocates back buffer, exits Boot Services, calls `kernel_main`. |
+| `src/kernel/kernel.asm` | Kernel entry: initializes framebuffer & cube, draws title, runs 60 FPS loop. |
+| `src/drivers/framebuffer.asm` | Double-buffered GOP framebuffer driver (pixels, spans, rects, lines, scaled text). |
+| `src/drivers/timer.asm` | PIT Channel 2 one-shot timer for ~60 FPS frame pacing. |
+| `src/graphics/cube.asm` | Pure assembly SSE2 + x87 3D spinning cube renderer with shading and edges. |
 | `src/lib/font.asm` | `8×8` ASCII bitmap font (`0x20`–`0x7E`, bit 0 leftmost). |
-| `src/lib/strings.asm` | Null-terminated message strings (`msg_hello`). |
+| `src/lib/strings.asm` | Null-terminated message strings (`msg_hello`, `msg_swanos`). |
 | `build/swanos.img` | Bootable 16 MB FAT disk image containing `/EFI/BOOT/BOOTX64.EFI` (built from source, git-ignored). |
 | `LICENSE` | Repository license text. |
 
@@ -83,7 +85,7 @@ Boot with QEMU headless (for monitor-based checks such as `screendump` and `info
 make run-headless
 ```
 
-Verified locally: `make clean && make` produces `build/swanos.img` (`16,777,216` bytes) containing a `45,056`-byte PE32+ `BOOTX64.EFI` (`Machine=0x8664`, `Subsystem=10`, `EP=0x1000`). Under QEMU + OVMF at `1280×800`, the screen shows `Hello, SwanOS!` and the CPU halts at `CPL=0`, `II=0`, `HLT=1`.
+Verified locally: `make clean && make` produces `build/swanos.img` (`16,777,216` bytes) containing a `45,056`-byte PE32+ `BOOTX64.EFI` (`Machine=0x8664`, `Subsystem=10`, `EP=0x1000`). Under QEMU + OVMF at `1280×800`, the shaded 3D cube rotates smoothly above centered `SwanOS` text with zero flicker.
 
 ## Credits & Licenses
 

@@ -4,3 +4,6 @@
 
 msg_hello:
     db "Hello, SwanOS!", 0
+
+msg_swanos:
+    db "SwanOS", 0

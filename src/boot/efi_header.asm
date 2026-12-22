@@ -105,6 +105,8 @@ text_start:
 %include "src/boot/boot.asm"
 %include "src/kernel/kernel.asm"
 %include "src/drivers/framebuffer.asm"
+%include "src/drivers/timer.asm"
+%include "src/graphics/cube.asm"
 text_end:
 
     align SECT_ALIGN, db 0
@@ -133,6 +135,8 @@ boot_info:
 ; Framebuffer driver state
     align 8, db 0
 fb_base:            dq 0
+fb_front:           dq 0
+fb_backbuf:         dq 0
 fb_width:           dd 0
 fb_height:          dd 0
 fb_ppsl:            dd 0
@@ -140,6 +144,94 @@ fb_pixel_format:    dd 0
 fb_cursor_x:        dd 0
 fb_cursor_y:        dd 0
 fb_margin_x:        dd 0
+
+; 3D cube geometry, constants, and animation state
+    align 4, db 0
+cube_verts:
+    dd -1.0, -1.0, -1.0                 ; 0
+    dd  1.0, -1.0, -1.0                 ; 1
+    dd  1.0,  1.0, -1.0                 ; 2
+    dd -1.0,  1.0, -1.0                 ; 3
+    dd -1.0, -1.0,  1.0                 ; 4
+    dd  1.0, -1.0,  1.0                 ; 5
+    dd  1.0,  1.0,  1.0                 ; 6
+    dd -1.0,  1.0,  1.0                 ; 7
+
+cube_normals:
+    dd  0.0,  0.0,  1.0                 ; Front  (+Z)
+    dd  0.0,  0.0, -1.0                 ; Back   (-Z)
+    dd  1.0,  0.0,  0.0                 ; Right  (+X)
+    dd -1.0,  0.0,  0.0                 ; Left   (-X)
+    dd  0.0,  1.0,  0.0                 ; Top    (+Y)
+    dd  0.0, -1.0,  0.0                 ; Bottom (-Y)
+
+cube_faces:
+    db 4, 5, 6, 7                       ; Front  (+Z)
+    db 1, 0, 3, 2                       ; Back   (-Z)
+    db 5, 1, 2, 6                       ; Right  (+X)
+    db 0, 4, 7, 3                       ; Left   (-X)
+    db 7, 6, 2, 3                       ; Top    (+Y)
+    db 0, 1, 5, 4                       ; Bottom (-Y)
+
+    align 4, db 0
+cube_focal_factor:      dd 0.56
+cube_box_factor:        dd 0.275
+cube_y_offset_factor:   dd 0.06
+cube_text_gap_factor:   dd 0.045
+cube_dist:              dd 4.2
+cube_one:               dd 1.0
+
+; Normalized directional light vector (upper-front-left)
+cube_light_x:           dd -0.4511
+cube_light_y:           dd  0.7018
+cube_light_z:           dd  0.5514
+
+; Material ramp: deep slate-blue (#1C3052) -> sky-blue (#62AEFA)
+cube_base_r:            dd  28.0
+cube_base_g:            dd  48.0
+cube_base_b:            dd  82.0
+cube_delta_r:           dd  70.0
+cube_delta_g:           dd 126.0
+cube_delta_b:           dd 168.0
+
+; Initial 3/4 view angles and per-frame radian steps
+cube_init_ax:           dd 0.52
+cube_init_ay:           dd 0.68
+cube_init_az:           dd 0.14
+cube_step_ax:           dd 0.013
+cube_step_ay:           dd 0.022
+cube_step_az:           dd 0.006
+
+; Runtime layout and rotation state
+cube_min_dim:           dd 0
+cube_focal:             dd 0
+cube_box_half:          dd 0
+cube_box_x:             dd 0
+cube_box_y:             dd 0
+cube_box_size:          dd 0
+cube_cx:                dd 0
+cube_cy:                dd 0
+cube_text_y:            dd 0
+cube_bg_encoded:        dd 0
+cube_edge_encoded:      dd 0
+
+cube_ax:                dd 0
+cube_ay:                dd 0
+cube_az:                dd 0
+cube_sx_v:              dd 0
+cube_cx_v:              dd 0
+cube_sy_v:              dd 0
+cube_cy_v:              dd 0
+cube_sz_v:              dd 0
+cube_cz_v:              dd 0
+cube_tmp_angle:         dd 0
+cube_tmp_sin:           dd 0
+cube_tmp_cos:           dd 0
+cube_tmp_vec:           times 3 dd 0
+cube_px:                times 8 dd 0
+cube_py:                times 8 dd 0
+cube_face_color:        times 6 dd 0
+cube_face_vis:          times 6 db 0
 
     align 8, db 0
 efi_image_handle:   dq 0

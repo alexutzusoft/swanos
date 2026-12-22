@@ -38,6 +38,25 @@ efi_main:
     mov     ecx, [rdx + GOP_INFO_PIXEL_FORMAT]
     mov     [boot_info + BI_PIXEL_FORMAT], ecx
 
+    ; 2b. Allocate double-buffer pages (EfiLoaderData) for flicker-free drawing
+    mov     qword [boot_info + BI_BACKBUF_BASE], 0
+    mov     eax, [boot_info + BI_PPSL]
+    mov     ecx, [boot_info + BI_HEIGHT]
+    imul    rax, rcx
+    shl     rax, 2                      ; bytes = ppsl * height * 4
+    add     rax, 4095
+    shr     rax, 12                     ; pages = ceil(bytes / 4096)
+    mov     r8, rax                     ; Pages
+    mov     rcx, EFI_ALLOCATE_ANY_PAGES ; Type
+    mov     rdx, EFI_LOADER_DATA        ; MemoryType
+    lea     r9, [boot_info + BI_BACKBUF_BASE]
+    mov     rax, [efi_boot_services]
+    call    qword [rax + BS_ALLOCATE_PAGES]
+    test    rax, rax
+    jz      .alloc_ok
+    mov     qword [boot_info + BI_BACKBUF_BASE], 0
+.alloc_ok:
+
     ; 3. Get memory map and exit UEFI Boot Services (with retry for stale MapKey)
     mov     r12d, MMAP_MAX_RETRIES
 .exit_bs_loop:

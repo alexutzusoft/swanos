@@ -11,9 +11,14 @@ ST_CON_OUT              equ 0x40
 ST_BOOT_SERVICES        equ 0x60
 
 ; EFI_BOOT_SERVICES offsets (x86-64)
+BS_ALLOCATE_PAGES       equ 0x28
 BS_GET_MEMORY_MAP       equ 0x38
 BS_EXIT_BOOT_SERVICES   equ 0xE8
 BS_LOCATE_PROTOCOL      equ 0x140
+
+; EFI allocation / memory type enums
+EFI_ALLOCATE_ANY_PAGES  equ 0
+EFI_LOADER_DATA         equ 2
 
 ; EFI_GRAPHICS_OUTPUT_PROTOCOL offsets
 GOP_MODE                equ 0x18
@@ -44,7 +49,8 @@ BI_WIDTH                equ 0x10    ; dword: horizontal resolution in pixels
 BI_HEIGHT               equ 0x14    ; dword: vertical resolution in pixels
 BI_PPSL                 equ 0x18    ; dword: pixels per scanline
 BI_PIXEL_FORMAT         equ 0x1C    ; dword: GOP_FMT_*
-BOOT_INFO_SIZE          equ 0x20
+BI_BACKBUF_BASE         equ 0x20    ; qword: back buffer physical address (0 = none)
+BOOT_INFO_SIZE          equ 0x28
 
 ; Memory map buffer size for ExitBootServices
 MMAP_BUFFER_SIZE        equ 0x8000  ; 32 KiB
