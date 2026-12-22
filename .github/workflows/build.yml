@@ -1,0 +1,312 @@
+name: Build SwanOS UEFI Image
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  gate:
+    name: Check source change and version bump
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+      version: ${{ steps.check.outputs.version }}
+      baseline: ${{ steps.check.outputs.baseline }}
+      reason: ${{ steps.check.outputs.reason }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Evaluate gate
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 - <<'EOF'
+          import os, re, subprocess, sys
+
+          VERSION_RE = re.compile(r'^\s*%define\s+SWANOS_VERSION\s+"(\d+\.\d+(?:\.\d+)?)"', re.MULTILINE)
+          PART_RE = lambda name: re.compile(rf'^\s*%define\s+SWANOS_VERSION_{name}\s+(\d+)\s*$', re.MULTILINE)
+          TAG_RE = re.compile(r'^v(\d+\.\d+(?:\.\d+)?)$')
+
+          def git(*args):
+              return subprocess.run(["git", *args], capture_output=True, text=True)
+
+          def parse_version(value):
+              parts = [int(p) for p in value.split(".")]
+              return tuple(parts + [0] * (3 - len(parts)))
+
+          def commit_exists(ref):
+              if not ref or re.fullmatch(r"0+", ref):
+                  return False
+              return git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode == 0
+
+          def names(*args):
+              return [line.strip() for line in git(*args).stdout.splitlines() if line.strip()]
+
+          def is_watched(path):
+              return path.startswith("src/") or path == "Makefile"
+
+          event = os.environ["EVENT_NAME"]
+          ref_type = os.environ["REF_TYPE"]
+          ref_name = os.environ["REF_NAME"]
+          head = os.environ["HEAD_SHA"]
+
+          # Current version from src/version.inc.
+          with open("src/version.inc", "r", encoding="utf-8") as f:
+              text = f.read()
+          m = VERSION_RE.search(text)
+          if not m:
+              sys.exit("Could not read SWANOS_VERSION from src/version.inc.")
+          current_raw = m.group(1)
+          current = parse_version(current_raw)
+
+          # Ensure MAJOR/MINOR/PATCH macros match SWANOS_VERSION.
+          parts = []
+          for part in ("MAJOR", "MINOR", "PATCH"):
+              pm = PART_RE(part).search(text)
+              if not pm:
+                  sys.exit(f"Could not read SWANOS_VERSION_{part} from src/version.inc.")
+              parts.append(int(pm.group(1)))
+          if tuple(parts) != current:
+              sys.exit(
+                  f"SWANOS_VERSION macros ({parts[0]}.{parts[1]}.{parts[2]}) do not match SWANOS_VERSION ({current_raw})."
+              )
+
+          # Last released version, ignoring the tag created by this very event.
+          released = {}
+          for tag in names("tag", "--list", "v*"):
+              tm = TAG_RE.match(tag)
+              if tm:
+                  released[tag] = parse_version(tm.group(1))
+          if ref_type == "tag":
+              released.pop(ref_name, None)
+          baseline_tag = max(released, key=released.get) if released else None
+          baseline = released[baseline_tag] if baseline_tag else (0, 0, 0)
+          baseline_raw = baseline_tag or "v0.0.0 (no release yet)"
+
+          # Files touched by this event.
+          if event == "pull_request":
+              base = os.environ["BASE_SHA"]
+              if commit_exists(base):
+                  changed = names("diff", "--name-only", base, head)
+              else:
+                  changed = names("ls-tree", "-r", "--name-only", head)
+          elif event == "push" and ref_type != "tag":
+              before = os.environ["BEFORE_SHA"]
+              if commit_exists(before):
+                  changed = names("diff", "--name-only", before, head)
+              elif commit_exists(f"{head}^"):
+                  changed = names("diff", "--name-only", f"{head}^", head)
+              else:
+                  changed = names("ls-tree", "-r", "--name-only", head)
+          else:
+              # Tag push or manual run: compare against the latest release.
+              if commit_exists(baseline_tag or ""):
+                  changed = names("diff", "--name-only", baseline_tag, head)
+              elif commit_exists(f"{head}^"):
+                  changed = names("diff", "--name-only", f"{head}^", head)
+              else:
+                  changed = names("ls-tree", "-r", "--name-only", head)
+
+          watched_files = sorted(p for p in changed if is_watched(p))
+          source_changed = bool(watched_files)
+          bumped = current > baseline
+          should_run = source_changed and bumped
+
+          if should_run:
+              reason = f"src/ or Makefile changed ({len(watched_files)} file(s)) and version {current_raw} is newer than {baseline_raw}."
+          elif not source_changed and not bumped:
+              reason = f"No changes under src/ or Makefile and version {current_raw} is not newer than {baseline_raw}."
+          elif not source_changed:
+              reason = f"No changes under src/ or Makefile (version {current_raw} vs {baseline_raw})."
+          else:
+              reason = f"Version {current_raw} is not newer than {baseline_raw}."
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"run={'true' if should_run else 'false'}\n")
+              out.write(f"version={current_raw}\n")
+              out.write(f"baseline={baseline_raw}\n")
+              out.write(f"reason={reason}\n")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("## Build gate\n\n")
+              summary.write(f"- Event: `{event}` (`{ref_type}` `{ref_name}`)\n")
+              summary.write(f"- Version in `src/version.inc`: `{current_raw}`\n")
+              summary.write(f"- Last released version: `{baseline_raw}`\n")
+              summary.write(f"- Files changed under `src/` or `Makefile`: {len(watched_files)}\n")
+              for path in watched_files[:20]:
+                  summary.write(f"  - `{path}`\n")
+              if len(watched_files) > 20:
+                  summary.write(f"  - ... and {len(watched_files) - 20} more\n")
+              summary.write(f"- Result: **{'build' if should_run else 'skip'}** — {reason}\n")
+
+          print(reason)
+          EOF
+
+  build:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read build version
+        id: version
+        run: |
+          python3 - <<'EOF'
+          import os, re, sys
+
+          with open("src/version.inc", "r", encoding="utf-8") as f:
+              text = f.read()
+          m = re.search(r'^\s*%define\s+SWANOS_VERSION\s+"(\d+\.\d+(?:\.\d+)?)"', text, re.MULTILINE)
+          if not m:
+              sys.exit("Could not read SWANOS_VERSION from src/version.inc.")
+          version = m.group(1)
+
+          parts = []
+          for part in ("MAJOR", "MINOR", "PATCH"):
+              pm = re.search(rf'^\s*%define\s+SWANOS_VERSION_{part}\s+(\d+)\s*$', text, re.MULTILINE)
+              if not pm:
+                  sys.exit(f"Could not read SWANOS_VERSION_{part} from src/version.inc.")
+              parts.append(int(pm.group(1)))
+
+          ver_tuple = tuple([int(p) for p in version.split(".")] + [0] * (3 - len(version.split("."))))
+          if tuple(parts) != ver_tuple:
+              sys.exit(
+                  f"SWANOS_VERSION macros ({parts[0]}.{parts[1]}.{parts[2]}) do not match SWANOS_VERSION ({version})."
+              )
+
+          if os.environ.get("GITHUB_REF_TYPE") == "tag" and os.environ.get("GITHUB_REF_NAME") != f"v{version}":
+              sys.exit(f"Tag {os.environ.get('GITHUB_REF_NAME')} does not match SWANOS_VERSION {version}.")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={version}\n")
+              out.write(f"major={parts[0]}\n")
+              out.write(f"minor={parts[1]}\n")
+          EOF
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends make nasm mtools
+
+      - name: Build SwanOS image
+        run: make clean && make
+
+      - name: Extract and verify artifacts
+        env:
+          EXPECTED_MAJOR: ${{ steps.version.outputs.major }}
+          EXPECTED_MINOR: ${{ steps.version.outputs.minor }}
+        run: |
+          mcopy -o -i build/swanos.img ::/EFI/BOOT/BOOTX64.EFI build/BOOTX64.EFI
+          python3 - <<'EOF'
+          import os, struct, sys
+
+          img_path = "build/swanos.img"
+          efi_path = "build/BOOTX64.EFI"
+          expected_img_size = 16 * 1024 * 1024
+
+          img_size = os.path.getsize(img_path)
+          if img_size != expected_img_size:
+              sys.exit(f"Unexpected image size: {img_size} bytes (expected {expected_img_size}).")
+
+          with open(efi_path, "rb") as f:
+              data = f.read()
+
+          if data[:2] != b"MZ":
+              sys.exit("Invalid DOS MZ signature in BOOTX64.EFI.")
+
+          pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
+          if data[pe_offset:pe_offset + 4] != b"PE\x00\x00":
+              sys.exit("Invalid PE signature in BOOTX64.EFI.")
+
+          machine = struct.unpack_from("<H", data, pe_offset + 4)[0]
+          if machine != 0x8664:
+              sys.exit(f"Unexpected COFF machine: 0x{machine:04X} (expected 0x8664).")
+
+          opt = pe_offset + 24
+          magic = struct.unpack_from("<H", data, opt)[0]
+          if magic != 0x020B:
+              sys.exit(f"Unexpected PE optional header magic: 0x{magic:04X} (expected 0x020B).")
+
+          entry = struct.unpack_from("<I", data, opt + 16)[0]
+          if entry != 0x1000:
+              sys.exit(f"Unexpected AddressOfEntryPoint: 0x{entry:X} (expected 0x1000).")
+
+          img_major, img_minor = struct.unpack_from("<HH", data, opt + 44)
+          exp_major = int(os.environ["EXPECTED_MAJOR"])
+          exp_minor = int(os.environ["EXPECTED_MINOR"])
+          if (img_major, img_minor) != (exp_major, exp_minor):
+              sys.exit(
+                  f"PE ImageVersion ({img_major}.{img_minor}) does not match expected ({exp_major}.{exp_minor})."
+              )
+
+          subsystem = struct.unpack_from("<H", data, opt + 68)[0]
+          if subsystem != 10:
+              sys.exit(f"Unexpected PE subsystem: {subsystem} (expected 10 for EFI Application).")
+
+          print(
+              f"Verified {img_path} ({img_size} bytes) and {efi_path} "
+              f"({len(data)} bytes, Machine=0x{machine:04X}, Subsystem={subsystem}, "
+              f"EP=0x{entry:X}, ImageVersion={img_major}.{img_minor})."
+          )
+          EOF
+
+      - name: Package release artifacts
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 - <<'EOF'
+          import os, shutil, zipfile
+
+          version = os.environ["VERSION"]
+          img_out = f"build/swanos-{version}.img"
+          efi_out = "build/BOOTX64.EFI"
+          zip_out = f"build/swanos-{version}.zip"
+
+          shutil.copy2("build/swanos.img", img_out)
+          with zipfile.ZipFile(zip_out, "w", zipfile.ZIP_DEFLATED) as zf:
+              zf.write(img_out, os.path.basename(img_out))
+              zf.write(efi_out, os.path.basename(efi_out))
+
+          print(f"Packaged {zip_out}")
+          EOF
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: swanos-uefi
+          if-no-files-found: error
+          path: |
+            build/swanos-${{ steps.version.outputs.version }}.zip
+            build/swanos-${{ steps.version.outputs.version }}.img
+            build/BOOTX64.EFI
+
+      - name: Create GitHub Release
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: SwanOS v${{ steps.version.outputs.version }}
+          fail_on_unmatched_files: true
+          files: |
+            build/swanos-${{ steps.version.outputs.version }}.zip
+            build/swanos-${{ steps.version.outputs.version }}.img
+            build/BOOTX64.EFI

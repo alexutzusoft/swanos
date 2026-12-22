@@ -1,0 +1,51 @@
+; ============================================================================
+; SwanOS - UEFI x86-64 ABI definitions and BootInfo structure
+; ============================================================================
+
+; EFI status codes
+EFI_SUCCESS             equ 0
+EFI_BUFFER_TOO_SMALL    equ 0x8000000000000005
+
+; EFI_SYSTEM_TABLE offsets (x86-64)
+ST_CON_OUT              equ 0x40
+ST_BOOT_SERVICES        equ 0x60
+
+; EFI_BOOT_SERVICES offsets (x86-64)
+BS_GET_MEMORY_MAP       equ 0x38
+BS_EXIT_BOOT_SERVICES   equ 0xE8
+BS_LOCATE_PROTOCOL      equ 0x140
+
+; EFI_GRAPHICS_OUTPUT_PROTOCOL offsets
+GOP_MODE                equ 0x18
+
+; EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE offsets
+GOP_MODE_MAX_MODE       equ 0x00
+GOP_MODE_CURRENT        equ 0x04
+GOP_MODE_INFO           equ 0x08
+GOP_MODE_INFO_SIZE      equ 0x10
+GOP_MODE_FB_BASE        equ 0x18
+GOP_MODE_FB_SIZE        equ 0x20
+
+; EFI_GRAPHICS_OUTPUT_MODE_INFORMATION offsets
+GOP_INFO_VERSION        equ 0x00
+GOP_INFO_WIDTH          equ 0x04
+GOP_INFO_HEIGHT         equ 0x08
+GOP_INFO_PIXEL_FORMAT   equ 0x0C
+GOP_INFO_PPSL           equ 0x20
+
+; GOP pixel format enum values
+GOP_FMT_RGBX_8BIT       equ 0
+GOP_FMT_BGRX_8BIT       equ 1
+
+; BootInfo struct offsets (passed from bootloader to kernel_main in rcx)
+BI_FB_BASE              equ 0x00    ; qword: linear framebuffer physical address
+BI_FB_SIZE              equ 0x08    ; qword: framebuffer byte size
+BI_WIDTH                equ 0x10    ; dword: horizontal resolution in pixels
+BI_HEIGHT               equ 0x14    ; dword: vertical resolution in pixels
+BI_PPSL                 equ 0x18    ; dword: pixels per scanline
+BI_PIXEL_FORMAT         equ 0x1C    ; dword: GOP_FMT_*
+BOOT_INFO_SIZE          equ 0x20
+
+; Memory map buffer size for ExitBootServices
+MMAP_BUFFER_SIZE        equ 0x8000  ; 32 KiB
+MMAP_MAX_RETRIES        equ 4

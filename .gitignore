@@ -1,0 +1,15 @@
+# Build outputs
+build/
+*.efi
+*.img
+*.bin
+*.o
+*.elf
+*.map
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/

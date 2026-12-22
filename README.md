@@ -1,0 +1,91 @@
+> [!IMPORTANT]
+> SwanOS is an early prototype. It only prints `Hello, SwanOS!` to the screen and halts the CPU (`cli; hlt`).
+
+# SwanOS — bare-metal assembly OS (**UEFI x86-64**)
+
+Minimal, modular operating system written in pure NASM x86-64 assembly. It boots directly into 64-bit long mode via UEFI, exits Boot Services, draws `Hello, SwanOS!` to the GOP framebuffer, and pauses cleanly.
+
+> **Pure assembly, zero C runtime.** Tested on WSL 2 Debian (trixie) with `qemu-system-x86_64` `10.0.13`, `nasm` `2.16.03`, `ovmf`, and `mtools` at `1280×800`. Expected to work on other x86-64 Linux hosts with the same toolchain and OVMF firmware paths.
+
+## Install & Usage
+
+**Requirements:** x86-64 Linux or WSL 2 (Debian/Ubuntu recommended), `make`, `nasm`, `qemu-system-x86`, `ovmf`, and `mtools`. Live display output requires a graphical session (such as WSLg on Windows).
+
+### 1. Install dependencies
+
+On Debian or Ubuntu (including WSL 2), install the build and emulation tools:
+
+```bash
+sudo apt-get update && sudo apt-get install -y make nasm qemu-system-x86 ovmf mtools
+```
+
+### 2. Build and boot in QEMU
+
+Run the default target from the repository root to build `build/swanos.img` and open it in QEMU:
+
+```bash
+make run
+```
+
+SwanOS clears the screen to `#10141C`, renders `Hello, SwanOS!` in `#F2F5F9` at `(32, 32)` using a 2× scaled `8×8` bitmap font, and halts the CPU. Close the QEMU window to exit.
+
+- **No QEMU window opens:** Confirm `DISPLAY` or `WAYLAND_DISPLAY` is set (WSLg must be active in WSL 2).
+- **Missing OVMF firmware error:** Check that `/usr/share/OVMF/OVMF_CODE_4M.fd` and `/usr/share/OVMF/OVMF_VARS_4M.fd` exist, or override `OVMF_CODE` and `OVMF_VARS` on the `make` command line.
+- **No output in headless mode:** SwanOS does not yet have a serial driver. Use `make run` or capture the framebuffer with the QEMU monitor `screendump` command.
+
+## Goals
+
+SwanOS starts minimal today, with the long-term goal of growing into a desktop OS featuring:
+
+- **GUI** — modern, minimalistic graphical interface.
+- **Apps** — native desktop applications.
+- **Custom filesystem** — SwanOS-native disk and file layout.
+- **Custom app system** — native executable format, loader, and runtime model.
+- **C++ compiler support** — toolchain support for writing SwanOS programs in C++.
+- **Windows `.exe` support** — running simple Windows executables (such as Notepad, Calculator, and Clock) on SwanOS.
+
+## Files
+
+| Path | Description |
+| --- | --- |
+| `Makefile` | Builds `build/swanos.img` and launches QEMU with OVMF. |
+| `src/version.inc` | Single source of truth for `SWANOS_VERSION` and numeric version macros. |
+| `src/boot/efi_defs.inc` | UEFI struct offsets, status codes, and `BootInfo` layout. |
+| `src/boot/efi_header.asm` | Pure NASM PE32+ header emitting `BOOTX64.EFI` with `nasm -f bin`. |
+| `src/boot/boot.asm` | `efi_main` entry: locates GOP, exits Boot Services, calls `kernel_main`. |
+| `src/kernel/kernel.asm` | Kernel entry: initializes framebuffer, prints greeting, enters `cli; hlt`. |
+| `src/drivers/framebuffer.asm` | GOP linear framebuffer driver supporting RGBX and BGRX layouts. |
+| `src/lib/font.asm` | `8×8` ASCII bitmap font (`0x20`–`0x7E`, bit 0 leftmost). |
+| `src/lib/strings.asm` | Null-terminated message strings (`msg_hello`). |
+| `build/swanos.img` | Bootable 16 MB FAT disk image containing `/EFI/BOOT/BOOTX64.EFI` (built from source, git-ignored). |
+| `LICENSE` | Repository license text. |
+
+## Build & test from source
+
+**Build requirements:** `make`, `nasm`, and `mtools` (plus `qemu-system-x86` and `ovmf` to boot).
+
+Build only the disk image (all intermediates stay in `/tmp/swanos-build` and are removed after packing):
+
+```bash
+make clean && make
+```
+
+Check the image contents:
+
+```bash
+ls -la build/
+mdir -i build/swanos.img ::/EFI/BOOT
+```
+
+Boot with QEMU headless (for monitor-based checks such as `screendump` and `info registers`):
+
+```bash
+make run-headless
+```
+
+Verified locally: `make clean && make` produces `build/swanos.img` (`16,777,216` bytes) containing a `45,056`-byte PE32+ `BOOTX64.EFI` (`Machine=0x8664`, `Subsystem=10`, `EP=0x1000`). Under QEMU + OVMF at `1280×800`, the screen shows `Hello, SwanOS!` and the CPU halts at `CPL=0`, `II=0`, `HLT=1`.
+
+## Credits & Licenses
+
+- **SwanOS** is licensed under the [MIT License](LICENSE) — Copyright (c) 2026 `alexutzusoft`.
+- Built and tested with external tools (not bundled): **NASM** (BSD-2-Clause), **QEMU** (GPL-2.0), **OVMF / EDK II** (BSD-2-Clause-Patent), and **mtools** (GPL-3.0).
