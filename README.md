@@ -5,27 +5,35 @@
 
 Minimal, modular operating system written in pure NASM x86-64 assembly. It boots directly into 64-bit long mode via UEFI, allocates a GOP back buffer, exits Boot Services, and runs a smooth 3D spinning cube demo with `SwanOS` text.
 
-> **Pure assembly today, zero C runtime** (C/C++ planned for the future). Tested on WSL 2 Debian (trixie) with `qemu-system-x86_64` `10.0.13`, `nasm` `2.16.03`, `ovmf`, and `mtools` at `1280×800`. Expected to work on other x86-64 Linux hosts with the same toolchain and OVMF firmware paths.
+> **Pure assembly today, zero C runtime** (C/C++ planned for the future). Tested on WSL 2 Debian (trixie) with `qemu-system-x86_64` `10.0.13`, `nasm` `2.16.03`, `ovmf`, `mtools`, and `xorriso` at `1280×800`. Expected to work on other x86-64 Linux hosts with the same toolchain and OVMF firmware paths.
 
 ## Install & Usage
 
-**Requirements:** x86-64 Linux or WSL 2 (Debian/Ubuntu recommended), `make`, `nasm`, `qemu-system-x86`, `ovmf`, and `mtools`. Live display output requires a graphical session (such as WSLg on Windows).
+**Requirements:** x86-64 Linux or WSL 2 (Debian/Ubuntu recommended), `make`, `nasm`, `qemu-system-x86`, `ovmf`, `mtools`, and `xorriso`. Live display output requires a graphical session (such as WSLg on Windows).
 
 ### 1. Install dependencies
 
 On Debian or Ubuntu (including WSL 2), install the build and emulation tools:
 
 ```bash
-sudo apt-get update && sudo apt-get install -y make nasm qemu-system-x86 ovmf mtools
+sudo apt-get update && sudo apt-get install -y make nasm qemu-system-x86 ovmf mtools xorriso
 ```
 
 ### 2. Build and boot in QEMU
 
-Run the default target from the repository root to build `build/swanos.img` and open it in QEMU:
+Run the default target from the repository root to build `build/swanos.img` and `build/swanos.iso` and open the disk image in QEMU:
 
 ```bash
 make run
 ```
+
+To boot the hybrid UEFI ISO instead:
+
+```bash
+make run-iso
+```
+
+To test on real hardware, flash `build/swanos.iso` to a USB drive (e.g., with Rufus in DD/ISO mode, balenaEtcher, or Ventoy) and boot in **UEFI mode** with **Secure Boot disabled**.
 
 SwanOS clears the screen to `#10141C`, renders centered `SwanOS` text in `#F2F5F9` (`4×` scaled `8×8` bitmap font), and animates a shaded, back-face culled 3D cube with crisp `#C6E2FF` edges using double buffering and PIT Channel 2 frame pacing (~60 FPS). Close the QEMU window to exit.
 
@@ -48,7 +56,7 @@ SwanOS starts in pure assembly today, with plans to use C/C++ in the future as i
 
 | Path | Description |
 | --- | --- |
-| `Makefile` | Builds `build/swanos.img` and launches QEMU with OVMF. |
+| `Makefile` | Builds `build/swanos.img` and `build/swanos.iso`, and launches QEMU with OVMF. |
 | `src/version.inc` | Single source of truth for `SWANOS_VERSION` and numeric version macros. |
 | `src/boot/efi_defs.inc` | UEFI struct offsets, status codes, and `BootInfo` layout. |
 | `src/boot/efi_header.asm` | Pure NASM PE32+ header emitting `BOOTX64.EFI` with `nasm -f bin`. |
@@ -60,23 +68,25 @@ SwanOS starts in pure assembly today, with plans to use C/C++ in the future as i
 | `src/lib/font.asm` | `8×8` ASCII bitmap font (`0x20`–`0x7E`, bit 0 leftmost). |
 | `src/lib/strings.asm` | Null-terminated message strings (`msg_hello`, `msg_swanos`). |
 | `build/swanos.img` | Bootable 16 MB FAT disk image containing `/EFI/BOOT/BOOTX64.EFI` (built from source, git-ignored). |
+| `build/swanos.iso` | Hybrid GPT/El Torito UEFI ISO image for VMs and USB flashing (built from source, git-ignored). |
 | `LICENSE` | Repository license text. |
 
 ## Build & test from source
 
-**Build requirements:** `make`, `nasm`, and `mtools` (plus `qemu-system-x86` and `ovmf` to boot).
+**Build requirements:** `make`, `nasm`, `mtools`, and `xorriso` (plus `qemu-system-x86` and `ovmf` to boot).
 
-Build only the disk image (all intermediates stay in `/tmp/swanos-build` and are removed after packing):
+Build both the disk image and the hybrid ISO (all intermediates stay in `/tmp/swanos-build` and are removed after packing):
 
 ```bash
 make clean && make
 ```
 
-Check the image contents:
+Check the image and ISO contents:
 
 ```bash
 ls -la build/
 mdir -i build/swanos.img ::/EFI/BOOT
+xorriso -indev build/swanos.iso -report_el_torito plain -ls /EFI/BOOT
 ```
 
 Boot with QEMU headless (for monitor-based checks such as `screendump` and `info registers`):
@@ -90,4 +100,4 @@ Verified locally: `make clean && make` produces `build/swanos.img` (`16,777,216`
 ## Credits & Licenses
 
 - **SwanOS** is licensed under the [MIT License](LICENSE) — Copyright (c) 2026 `alexutzusoft`.
-- Built and tested with external tools (not bundled): **NASM** (BSD-2-Clause), **QEMU** (GPL-2.0), **OVMF / EDK II** (BSD-2-Clause-Patent), and **mtools** (GPL-3.0).
+- Built and tested with external tools (not bundled): **NASM** (BSD-2-Clause), **QEMU** (GPL-2.0), **OVMF / EDK II** (BSD-2-Clause-Patent), **mtools** (GPL-3.0), and **xorriso** (GPL-3.0+).

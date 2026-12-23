@@ -2,6 +2,7 @@
 build/
 *.efi
 *.img
+*.iso
 *.bin
 *.o
 *.elf

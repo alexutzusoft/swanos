@@ -205,7 +205,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends make nasm mtools
+          sudo apt-get install -y --no-install-recommends make nasm mtools xorriso
 
       - name: Build SwanOS image
         run: make clean && make
@@ -216,16 +216,25 @@ jobs:
           EXPECTED_MINOR: ${{ steps.version.outputs.minor }}
         run: |
           mcopy -o -i build/swanos.img ::/EFI/BOOT/BOOTX64.EFI build/BOOTX64.EFI
+          xorriso -indev build/swanos.iso -report_el_torito plain -report_system_area plain | tee /tmp/iso_report.txt
+          grep -Eq "El Torito boot img.*UEFI" /tmp/iso_report.txt
+          grep -Eq "GPT type GUID.*28732ac11ff8d211ba4b00a0c93ec93b" /tmp/iso_report.txt
+          xorriso -indev build/swanos.iso -ls /EFI/BOOT | grep -q "BOOTX64.EFI"
           python3 - <<'EOF'
           import os, struct, sys
 
           img_path = "build/swanos.img"
+          iso_path = "build/swanos.iso"
           efi_path = "build/BOOTX64.EFI"
           expected_img_size = 16 * 1024 * 1024
 
           img_size = os.path.getsize(img_path)
           if img_size != expected_img_size:
               sys.exit(f"Unexpected image size: {img_size} bytes (expected {expected_img_size}).")
+
+          iso_size = os.path.getsize(iso_path)
+          if iso_size <= img_size:
+              sys.exit(f"Unexpected ISO size: {iso_size} bytes (expected > {img_size}).")
 
           with open(efi_path, "rb") as f:
               data = f.read()
@@ -263,7 +272,7 @@ jobs:
               sys.exit(f"Unexpected PE subsystem: {subsystem} (expected 10 for EFI Application).")
 
           print(
-              f"Verified {img_path} ({img_size} bytes) and {efi_path} "
+              f"Verified {img_path} ({img_size} bytes), {iso_path} ({iso_size} bytes), and {efi_path} "
               f"({len(data)} bytes, Machine=0x{machine:04X}, Subsystem={subsystem}, "
               f"EP=0x{entry:X}, ImageVersion={img_major}.{img_minor})."
           )
@@ -278,12 +287,15 @@ jobs:
 
           version = os.environ["VERSION"]
           img_out = f"build/swanos-{version}.img"
+          iso_out = f"build/swanos-{version}.iso"
           efi_out = "build/BOOTX64.EFI"
           zip_out = f"build/swanos-{version}.zip"
 
           shutil.copy2("build/swanos.img", img_out)
+          shutil.copy2("build/swanos.iso", iso_out)
           with zipfile.ZipFile(zip_out, "w", zipfile.ZIP_DEFLATED) as zf:
               zf.write(img_out, os.path.basename(img_out))
+              zf.write(iso_out, os.path.basename(iso_out))
               zf.write(efi_out, os.path.basename(efi_out))
 
           print(f"Packaged {zip_out}")
@@ -296,6 +308,7 @@ jobs:
           if-no-files-found: error
           path: |
             build/swanos-${{ steps.version.outputs.version }}.zip
+            build/swanos-${{ steps.version.outputs.version }}.iso
             build/swanos-${{ steps.version.outputs.version }}.img
             build/BOOTX64.EFI
 
@@ -308,5 +321,6 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             build/swanos-${{ steps.version.outputs.version }}.zip
+            build/swanos-${{ steps.version.outputs.version }}.iso
             build/swanos-${{ steps.version.outputs.version }}.img
             build/BOOTX64.EFI
