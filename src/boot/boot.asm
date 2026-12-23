@@ -86,6 +86,14 @@ efi_main:
     ; 4. Firmware no longer owns the machine; jump into kernel_main
 .handoff:
     cli
+    lea     rax, [efi_mmap_buffer]
+    mov     [boot_info + BI_MMAP_BASE], rax
+    mov     rax, [efi_mmap_size]
+    mov     [boot_info + BI_MMAP_SIZE], rax
+    mov     rax, [efi_desc_size]
+    mov     [boot_info + BI_MMAP_DESC_SIZE], rax
+    mov     eax, [efi_desc_version]
+    mov     [boot_info + BI_MMAP_DESC_VERSION], eax
     lea     rcx, [boot_info]
     call    kernel_main
 

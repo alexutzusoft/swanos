@@ -50,7 +50,11 @@ BI_HEIGHT               equ 0x14    ; dword: vertical resolution in pixels
 BI_PPSL                 equ 0x18    ; dword: pixels per scanline
 BI_PIXEL_FORMAT         equ 0x1C    ; dword: GOP_FMT_*
 BI_BACKBUF_BASE         equ 0x20    ; qword: back buffer physical address (0 = none)
-BOOT_INFO_SIZE          equ 0x28
+BI_MMAP_BASE            equ 0x28    ; qword: UEFI memory map buffer address
+BI_MMAP_SIZE            equ 0x30    ; qword: UEFI memory map byte size
+BI_MMAP_DESC_SIZE       equ 0x38    ; qword: memory descriptor stride in bytes
+BI_MMAP_DESC_VERSION    equ 0x40    ; dword: memory descriptor format version
+BOOT_INFO_SIZE          equ 0x48
 
 ; Memory map buffer size for ExitBootServices
 MMAP_BUFFER_SIZE        equ 0x8000  ; 32 KiB

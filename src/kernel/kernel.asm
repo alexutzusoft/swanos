@@ -10,7 +10,9 @@ TEXT_SCALE      equ 4                   ; 32px tall crisp bitmap title
 
 ; kernel_main(BootInfo *info [rcx])
 kernel_main:
-    sub     rsp, 0x28
+    push    r12
+    sub     rsp, 0x20
+    mov     r12, rcx                    ; Preserve BootInfo pointer
 
     ; Initialize framebuffer driver, COM1 serial logging, and 3D cube layout
     call    fb_init
@@ -26,6 +28,24 @@ kernel_main:
     lea     rcx, [msg_serial_backbuf]
     call    serial_write_str
     mov     rcx, [fb_backbuf]
+    call    serial_write_hex64
+    lea     rcx, [msg_serial_nl]
+    call    serial_write_str
+    lea     rcx, [msg_serial_mmap]
+    call    serial_write_str
+    mov     rcx, [r12 + BI_MMAP_BASE]
+    call    serial_write_hex64
+    lea     rcx, [msg_serial_mmap_size]
+    call    serial_write_str
+    mov     rcx, [r12 + BI_MMAP_SIZE]
+    call    serial_write_hex64
+    lea     rcx, [msg_serial_mmap_desc]
+    call    serial_write_str
+    mov     rcx, [r12 + BI_MMAP_DESC_SIZE]
+    call    serial_write_hex64
+    lea     rcx, [msg_serial_mmap_ver]
+    call    serial_write_str
+    mov     ecx, [r12 + BI_MMAP_DESC_VERSION]
     call    serial_write_hex64
     lea     rcx, [msg_serial_nl]
     call    serial_write_str
