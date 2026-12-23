@@ -12,8 +12,23 @@ TEXT_SCALE      equ 4                   ; 32px tall crisp bitmap title
 kernel_main:
     sub     rsp, 0x28
 
-    ; Initialize framebuffer driver and 3D cube layout
+    ; Initialize framebuffer driver, COM1 serial logging, and 3D cube layout
     call    fb_init
+    call    serial_init
+    lea     rcx, [msg_serial_banner]
+    call    serial_write_str
+    lea     rcx, [msg_serial_ready]
+    call    serial_write_str
+    lea     rcx, [msg_serial_fb]
+    call    serial_write_str
+    mov     rcx, [fb_front]
+    call    serial_write_hex64
+    lea     rcx, [msg_serial_backbuf]
+    call    serial_write_str
+    mov     rcx, [fb_backbuf]
+    call    serial_write_hex64
+    lea     rcx, [msg_serial_nl]
+    call    serial_write_str
     call    cube_init
 
     ; Draw static background and centered "SwanOS" title once

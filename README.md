@@ -39,7 +39,7 @@ SwanOS clears the screen to `#10141C`, renders centered `SwanOS` text in `#F2F5F
 
 - **No QEMU window opens:** Confirm `DISPLAY` or `WAYLAND_DISPLAY` is set (WSLg must be active in WSL 2).
 - **Missing OVMF firmware error:** Check that `/usr/share/OVMF/OVMF_CODE_4M.fd` and `/usr/share/OVMF/OVMF_VARS_4M.fd` exist, or override `OVMF_CODE` and `OVMF_VARS` on the `make` command line.
-- **No output in headless mode:** SwanOS does not yet have a serial driver. Use `make run` or capture the framebuffer with the QEMU monitor `screendump` command.
+- **Headless serial logs:** `make run-headless` prints boot diagnostics over COM1 (`0x3F8`, `115200 8N1`).
 
 ## Goals
 
@@ -63,6 +63,7 @@ SwanOS starts in pure assembly today, with plans to use C/C++ in the future as i
 | `src/boot/boot.asm` | `efi_main` entry: locates GOP, allocates back buffer, exits Boot Services, calls `kernel_main`. |
 | `src/kernel/kernel.asm` | Kernel entry: initializes framebuffer & cube, draws title, runs 60 FPS loop. |
 | `src/drivers/framebuffer.asm` | Double-buffered GOP framebuffer driver (pixels, spans, rects, lines, scaled text). |
+| `src/drivers/serial.asm` | Polling COM1 (`0x3F8`) 16550 UART serial driver (`115200 8N1`) for headless logging. |
 | `src/drivers/timer.asm` | PIT Channel 2 one-shot timer for ~60 FPS frame pacing. |
 | `src/graphics/cube.asm` | Pure assembly SSE2 + x87 3D spinning cube renderer with shading and edges. |
 | `src/lib/font.asm` | `8×8` ASCII bitmap font (`0x20`–`0x7E`, bit 0 leftmost). |

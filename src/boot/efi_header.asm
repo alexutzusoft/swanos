@@ -105,6 +105,7 @@ text_start:
 %include "src/boot/boot.asm"
 %include "src/kernel/kernel.asm"
 %include "src/drivers/framebuffer.asm"
+%include "src/drivers/serial.asm"
 %include "src/drivers/timer.asm"
 %include "src/graphics/cube.asm"
 text_end:
@@ -144,6 +145,9 @@ fb_pixel_format:    dd 0
 fb_cursor_x:        dd 0
 fb_cursor_y:        dd 0
 fb_margin_x:        dd 0
+
+; Serial driver state
+serial_ready:       db 0
 
 ; 3D cube geometry, constants, and animation state
     align 4, db 0
