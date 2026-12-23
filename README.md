@@ -102,6 +102,10 @@ make run-headless
 
 Verified locally: `make clean && make` produces `build/swanos.img` (`16,777,216` bytes) containing a `45,056`-byte PE32+ `BOOTX64.EFI` (`Machine=0x8664`, `Subsystem=10`, `EP=0x1000`). Under QEMU + OVMF at `1280×800`, the shaded 3D cube rotates smoothly above centered `SwanOS` text with zero flicker.
 
+## Transparency
+
+AI (**Gemini** in **Antigravity**) is used as the primary development medium for SwanOS. This project is not "vibe-coded": every change is reviewed against a mandatory checklist by the developer (`alexutzusoft`) to ensure it meets standards, stays clean, and works properly.
+
 ## Credits & Licenses
 
 - **SwanOS** is licensed under the [MIT License](LICENSE) — Copyright (c) 2026 `alexutzusoft`.
