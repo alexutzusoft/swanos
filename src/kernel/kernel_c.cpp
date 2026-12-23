@@ -1,4 +1,5 @@
 #include "arch/irq.h"
+#include "drivers/ps2.h"
 #include "kernel/swanos.h"
 #include "mm/heap.h"
 
@@ -302,6 +303,16 @@ extern "C" void kernel_c_init(void) {
     irq_install_stubs();
     pit_timer_init(100);
     pic_clear_mask(0);
+
+    // Initialize 8042 PS/2 controller, keyboard, and mouse before enabling IRQs
+    // so device command ACKs are consumed cleanly by polling.
+    if (ps2_init(fb_get_width(), fb_get_height())) {
+        serial_write_str(ps2_mouse_ready() ? "ps2: keyboard OK, mouse OK\n"
+                                           : "ps2: keyboard OK, mouse N/A\n");
+    } else {
+        serial_write_str("ps2: init failed\n");
+    }
+
     irq_enable();
 
     serial_write_str("irq: PIC remapped (0x20-0x2F), PIT Ch0 100 Hz, sti OK\n");
@@ -323,5 +334,40 @@ extern "C" void kernel_c_init(void) {
         serial_write_str(" self-test OK\n");
     } else {
         serial_write_str("irq: self-test FAILED\n");
+    }
+}
+
+extern "C" void kernel_c_poll(void) {
+    key_event_t kev;
+    while (kbd_poll_event(&kev)) {
+        if (!kev.pressed) {
+            continue;
+        }
+        char ch[2] = {'.', '\0'};
+        if (kev.ascii >= 0x20 && kev.ascii <= 0x7E) {
+            ch[0] = kev.ascii;
+        }
+        serial_write_str("input: key=");
+        serial_write_hex64(kev.key);
+        serial_write_str(" ch=");
+        serial_write_str(ch);
+        serial_write_str(" mod=");
+        serial_write_hex64(kev.modifiers);
+        serial_write_str("\n");
+    }
+
+    mouse_event_t mev = {};
+    bool had_mouse = false;
+    while (mouse_poll_event(&mev)) {
+        had_mouse = true;
+    }
+    if (had_mouse) {
+        serial_write_str("input: mouse x=");
+        serial_write_hex64(static_cast<uint64_t>(static_cast<uint32_t>(mev.x)));
+        serial_write_str(" y=");
+        serial_write_hex64(static_cast<uint64_t>(static_cast<uint32_t>(mev.y)));
+        serial_write_str(" btn=");
+        serial_write_hex64(mev.buttons);
+        serial_write_str("\n");
     }
 }

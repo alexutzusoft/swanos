@@ -276,6 +276,7 @@ kernel_main:
     mov     ecx, PIT_FRAME_TICKS
     call    pit_start_frame
 
+    call    kernel_c_poll
     call    cube_step_and_draw
 
     call    pit_wait_frame

@@ -39,6 +39,16 @@ fb_set_cursor:
     mov     [fb_margin_x], ecx
     ret
 
+; fb_get_width() -> uint32 [eax]
+fb_get_width:
+    mov     eax, [fb_width]
+    ret
+
+; fb_get_height() -> uint32 [eax]
+fb_get_height:
+    mov     eax, [fb_height]
+    ret
+
 ; fb_encode_color(uint32 rgb [eax]) -> uint32 encoded [eax]
 ; Converts 0x00RRGGBB into the active GOP framebuffer pixel layout.
 fb_encode_color:

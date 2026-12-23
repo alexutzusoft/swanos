@@ -431,6 +431,7 @@ def parse_and_verify_boot_log(log: str, expected_version: str) -> BootMetrics:
             r"heap: base=(0x[0-9A-Fa-f]+) mapped=(0x[0-9A-Fa-f]+) free=(0x[0-9A-Fa-f]+)",
         ),
         ("heap_ok", r"heap: self-test OK"),
+        ("ps2", r"ps2: keyboard OK, mouse OK"),
         ("irq_init", r"irq: PIC remapped \(0x20-0x2F\), PIT Ch0 100 Hz, sti OK"),
         ("irq_ok", r"irq: ticks=(0x[0-9A-Fa-f]+) self-test OK"),
     ]
@@ -696,6 +697,70 @@ def qemu_screendump(session: QemuSession, out_paths: list[Path], delay_sec: floa
                 raise TestFailure(f"QEMU screendump failed: {reply.strip()}")
 
 
+def qemu_send_monitor_commands(session: QemuSession, commands: list[str]) -> None:
+    sock_path = session.wait_for_monitor_socket()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(5.0)
+        sock.connect(str(sock_path))
+        _recv_until_prompt(sock)
+        for cmd in commands:
+            sock.sendall(f"{cmd}\n".encode("utf-8"))
+            reply = _recv_until_prompt(sock, timeout_sec=5.0)
+            if "Error" in reply or "error:" in reply.lower() or "unknown command" in reply.lower():
+                raise TestFailure(f"QEMU monitor command {cmd!r} failed: {reply.strip()}")
+
+
+def verify_ps2_live_input(session: QemuSession, screen_w: int = 1280, screen_h: int = 800) -> str:
+    qemu_send_monitor_commands(
+        session,
+        [
+            "sendkey a",
+            "sendkey shift-b",
+            "mouse_move 40 20",
+        ],
+    )
+
+    center_x = screen_w // 2
+    center_y = screen_h // 2
+
+    deadline = time.monotonic() + 2.0
+    key_a = False
+    key_shift_b = False
+    mouse_xy: Optional[tuple[int, int, int]] = None
+
+    while time.monotonic() < deadline:
+        log = session.read_serial()
+        check_serial_failures(log)
+
+        if re.search(r"input: key=0x[0-9A-Fa-f]+ ch=a mod=0x0+\b", log):
+            key_a = True
+        if re.search(r"input: key=0x[0-9A-Fa-f]+ ch=B mod=0x0*1\b", log):
+            key_shift_b = True
+
+        for m in re.finditer(
+            r"input: mouse x=(0x[0-9A-Fa-f]+) y=(0x[0-9A-Fa-f]+) btn=(0x[0-9A-Fa-f]+)",
+            log,
+        ):
+            mx = int(m.group(1), 16)
+            my = int(m.group(2), 16)
+            btn = int(m.group(3), 16)
+            if (mx, my) != (center_x, center_y) and (mx != 0 or my != 0):
+                mouse_xy = (mx, my, btn)
+
+        if key_a and key_shift_b and mouse_xy is not None:
+            return f"key 'a', 'B' (shift), mouse ({mouse_xy[0]}, {mouse_xy[1]})"
+        time.sleep(0.05)
+
+    missing: list[str] = []
+    if not key_a:
+        missing.append("key 'a'")
+    if not key_shift_b:
+        missing.append("key 'B' (shift)")
+    if mouse_xy is None:
+        missing.append(f"mouse move away from ({center_x}, {center_y})")
+    raise TestFailure(f"timed out waiting for PS/2 input events: {', '.join(missing)}")
+
+
 # ---------------------------------------------------------------------------
 # PPM (P6) parsing & framebuffer verification
 # ---------------------------------------------------------------------------
@@ -910,6 +975,7 @@ def main(argv: list[str]) -> int:
     qemu_tests = (
         "qemu_boot_img_256m",
         "framebuffer_render_and_anim",
+        "ps2_input_live",
         "qemu_boot_iso_256m",
         "qemu_boot_img_512m",
     )
@@ -1005,10 +1071,41 @@ def main(argv: list[str]) -> int:
                             detail=str(exc),
                         )
                     )
+
+                t_ps2 = time.monotonic()
+                try:
+                    ps2_detail = verify_ps2_live_input(session)
+                    results.append(
+                        TestResult(
+                            name="ps2_input_live",
+                            status="PASS",
+                            duration=time.monotonic() - t_ps2,
+                            detail=ps2_detail,
+                        )
+                    )
+                except TestFailure as exc:
+                    if args.verbose:
+                        print_serial_log("ps2_input_live", session.read_serial())
+                    results.append(
+                        TestResult(
+                            name="ps2_input_live",
+                            status="FAIL",
+                            duration=time.monotonic() - t_ps2,
+                            detail=str(exc),
+                        )
+                    )
             else:
                 results.append(
                     TestResult(
                         name="framebuffer_render_and_anim",
+                        status="SKIP",
+                        duration=0.0,
+                        detail="qemu_boot_img_256m failed",
+                    )
+                )
+                results.append(
+                    TestResult(
+                        name="ps2_input_live",
                         status="SKIP",
                         duration=0.0,
                         detail="qemu_boot_img_256m failed",
@@ -1022,6 +1119,10 @@ def main(argv: list[str]) -> int:
         if not any(r.name == "framebuffer_render_and_anim" for r in results):
             results.append(
                 TestResult("framebuffer_render_and_anim", "FAIL", 0.0, f"{type(exc).__name__}: {exc}")
+            )
+        if not any(r.name == "ps2_input_live" for r in results):
+            results.append(
+                TestResult("ps2_input_live", "FAIL", 0.0, f"{type(exc).__name__}: {exc}")
             )
 
     # 2. Boot build/swanos.iso (256M)

@@ -32,8 +32,13 @@ uint64_t vmm_virt_to_phys(uint64_t virt);
 uint32_t vmm_map_page(uint64_t virt, uint64_t phys, uint64_t flags);
 uint32_t vmm_unmap_page(uint64_t virt);
 
-/* Freestanding C/C++ entry hook called from kernel.asm */
+/* Framebuffer dimensions */
+uint32_t fb_get_width(void);
+uint32_t fb_get_height(void);
+
+/* Freestanding C/C++ entry hooks called from kernel.asm */
 void kernel_c_init(void);
+void kernel_c_poll(void);
 
 #ifdef __cplusplus
 }

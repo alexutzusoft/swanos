@@ -13,9 +13,12 @@ default rel
 
 extern __ImageBase
 extern kernel_c_init
+extern kernel_c_poll
 
 global efi_main
 global image_get_bounds
+global fb_get_width
+global fb_get_height
 global serial_write_str
 global serial_write_hex64
 global pmm_get_total_pages
