@@ -18,6 +18,7 @@ extern kernel_c_render
 extern gui_is_active
 
 global efi_main
+global boot_get_acpi_rsdp
 global image_get_bounds
 global fb_get_width
 global fb_get_height
@@ -32,6 +33,7 @@ global pmm_get_total_pages
 global pmm_get_free_pages
 global pmm_get_used_pages
 global pmm_alloc_page
+global pmm_alloc_page_below
 global pmm_free_page
 global vmm_get_pml4
 global vmm_get_pt_pages
@@ -79,6 +81,18 @@ efi_gop_guid:
     dd 0x9042a9de
     dw 0x23dc, 0x4a38
     db 0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a
+
+    align 8, db 0
+efi_acpi20_guid:
+    dd 0x8868e871
+    dw 0xe4f1, 0x11d3
+    db 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81
+
+    align 8, db 0
+efi_acpi10_guid:
+    dd 0xeb9d2d30
+    dw 0x2d88, 0x11d3
+    db 0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d
 
     align 8, db 0
 boot_info:

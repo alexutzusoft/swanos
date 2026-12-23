@@ -1,53 +1,81 @@
 #include "arch/irq.h"
 #include "drivers/ps2.h"
 
-#define MOUSE_CMD_DEFAULTS 0xF6U
-#define MOUSE_CMD_ENABLE   0xF4U
-#define MOUSE_ACK          0xFAU
-#define MOUSE_RESEND       0xFEU
+#define MOUSE_CMD_SAMPLE_RATE 0xF3U
+#define MOUSE_CMD_GET_ID      0xF2U
+#define MOUSE_CMD_DEFAULTS    0xF6U
+#define MOUSE_CMD_ENABLE      0xF4U
+#define MOUSE_CMD_RESET       0xFFU
+#define MOUSE_ACK             0xFAU
+#define MOUSE_RESEND          0xFEU
+#define MOUSE_BAT_OK          0xAAU
 
-#define MOUSE_QUEUE_MASK   (PS2_QUEUE_SIZE - 1U)
-
-static mouse_event_t     g_queue[PS2_QUEUE_SIZE];
-static volatile uint32_t g_head = 0;
-static volatile uint32_t g_tail = 0;
-
-static mouse_state_t     g_state = {0, 0, 0};
-static volatile uint32_t g_seq   = 0;
-
-static int32_t g_max_x     = 0;
-static int32_t g_max_y     = 0;
-static uint8_t g_cycle     = 0;
-static uint8_t g_packet[3] = {0, 0, 0};
+static uint8_t g_cycle       = 0;
+static uint8_t g_packet_size = 3;
+static uint8_t g_packet[4]   = {0, 0, 0, 0};
 
 static int mouse_send_cmd(uint8_t cmd) {
-    if (!ps2_write_mouse(cmd)) {
-        return 0;
-    }
-    for (uint32_t i = 0; i < 4U; ++i) {
-        uint8_t resp = 0;
-        if (!ps2_read_data(&resp)) {
+    for (uint32_t attempt = 0; attempt < 3U; ++attempt) {
+        if (!ps2_write_mouse(cmd)) {
             return 0;
         }
-        if (resp == MOUSE_ACK) {
-            return 1;
-        }
-        if (resp == MOUSE_RESEND) {
-            return 0;
+        for (uint32_t i = 0; i < 8U; ++i) {
+            uint8_t resp = 0;
+            if (!ps2_read_aux_data(&resp)) {
+                break;
+            }
+            if (resp == MOUSE_ACK) {
+                return 1;
+            }
+            if (resp == MOUSE_RESEND) {
+                break;
+            }
         }
     }
     return 0;
 }
 
-static void mouse_push_event(mouse_event_t ev) {
-    uint32_t head = g_head;
-    uint32_t next = (head + 1U) & MOUSE_QUEUE_MASK;
-    if (next == g_tail) {
+static int mouse_set_sample_rate(uint8_t rate) {
+    if (!mouse_send_cmd(MOUSE_CMD_SAMPLE_RATE)) {
+        return 0;
+    }
+    return mouse_send_cmd(rate);
+}
+
+static int mouse_get_id(uint8_t *id_out) {
+    if (!mouse_send_cmd(MOUSE_CMD_GET_ID)) {
+        return 0;
+    }
+    return ps2_read_aux_data(id_out);
+}
+
+static void mouse_try_reset(void) {
+    if (!ps2_write_mouse(MOUSE_CMD_RESET)) {
         return;
     }
-    g_queue[head] = ev;
-    __asm__ volatile("" ::: "memory");
-    g_head = next;
+    /* Real PS/2 touchpads can take longer for BAT (0xAA) + ID (0x00). */
+    int saw_bat = 0;
+    for (uint32_t i = 0; i < 16U; ++i) {
+        uint8_t b = 0;
+        if (!ps2_read_aux_data(&b)) {
+            break;
+        }
+        if (b == MOUSE_BAT_OK) {
+            saw_bat = 1;
+            continue;
+        }
+        if (saw_bat) {
+            /* Trailing device ID after BAT pass. */
+            break;
+        }
+        if (b == MOUSE_RESEND) {
+            break;
+        }
+    }
+}
+
+uint8_t ps2_mouse_packet_size(void) {
+    return g_packet_size;
 }
 
 static void mouse_irq_handler(uint32_t irq) {
@@ -60,7 +88,7 @@ static void mouse_irq_handler(uint32_t irq) {
 
     uint8_t byte = io_inb(PS2_DATA);
     if (g_cycle == 0U) {
-        /* Bit 3 is always 1 in byte 0 of a standard PS/2 mouse packet. */
+        /* Bit 3 is always 1 in byte 0 of a standard/IntelliMouse PS/2 packet. */
         if ((byte & 0x08U) == 0U) {
             return;
         }
@@ -68,13 +96,11 @@ static void mouse_irq_handler(uint32_t irq) {
         g_cycle = 1U;
         return;
     }
-    if (g_cycle == 1U) {
-        g_packet[1] = byte;
-        g_cycle = 2U;
+
+    g_packet[g_cycle++] = byte;
+    if (g_cycle < g_packet_size) {
         return;
     }
-
-    g_packet[2] = byte;
     g_cycle = 0U;
 
     const uint8_t b0 = g_packet[0];
@@ -95,87 +121,52 @@ static void mouse_irq_handler(uint32_t irq) {
     /* Invert Y so positive screen Y moves downward. */
     dy = -dy;
 
-    int32_t nx = g_state.x + dx;
-    int32_t ny = g_state.y + dy;
-    if (nx < 0) nx = 0;
-    if (ny < 0) ny = 0;
-    if (nx > g_max_x) nx = g_max_x;
-    if (ny > g_max_y) ny = g_max_y;
+    /* Optional 4th byte: IntelliMouse signed scroll wheel delta. */
+    int32_t wheel = 0;
+    if (g_packet_size == 4U) {
+        int8_t z = (int8_t)g_packet[3];
+        /* Mask to 4-bit signed nibble for ID 4 (5-button) compatibility. */
+        z = (int8_t)((z & 0x08) ? (z | 0xF0) : (z & 0x0F));
+        wheel = (int32_t)(-z);
+    }
 
     const uint8_t buttons = (uint8_t)(b0 & 0x07U);
-
-    g_seq++;
-    __asm__ volatile("" ::: "memory");
-    g_state.x = nx;
-    g_state.y = ny;
-    g_state.buttons = buttons;
-    __asm__ volatile("" ::: "memory");
-    g_seq++;
-
-    mouse_event_t ev;
-    ev.x = nx;
-    ev.y = ny;
-    ev.dx = dx;
-    ev.dy = dy;
-    ev.buttons = buttons;
-    mouse_push_event(ev);
+    input_push_mouse_rel(dx, dy, wheel, buttons);
 }
 
 int mouse_init(uint32_t screen_w, uint32_t screen_h) {
-    g_head = 0;
-    g_tail = 0;
+    (void)screen_w;
+    (void)screen_h;
     g_cycle = 0;
-    g_seq = 0;
-    g_max_x = (screen_w > 0U) ? (int32_t)(screen_w - 1U) : 0;
-    g_max_y = (screen_h > 0U) ? (int32_t)(screen_h - 1U) : 0;
-    g_state.x = (int32_t)(screen_w / 2U);
-    g_state.y = (int32_t)(screen_h / 2U);
-    g_state.buttons = 0;
+    g_packet_size = 3;
+
+    /* Reset touchpad/mouse cleanly out of any leftover UEFI vendor mode. */
+    mouse_try_reset();
 
     if (!mouse_send_cmd(MOUSE_CMD_DEFAULTS)) {
         return 0;
     }
+
+    /*
+     * Probe IntelliMouse wheel mode (ID 3 or 4 -> 4-byte packets).
+     * Many laptop PS/2 touchpads emit 4-byte packets once initialized.
+     */
+    if (mouse_set_sample_rate(200U) &&
+        mouse_set_sample_rate(100U) &&
+        mouse_set_sample_rate(80U)) {
+        uint8_t id = 0;
+        if (mouse_get_id(&id) && (id == 3U || id == 4U)) {
+            g_packet_size = 4U;
+        }
+    }
+
     if (!mouse_send_cmd(MOUSE_CMD_ENABLE)) {
         return 0;
     }
 
+    g_cycle = 0;
     irq_register_handler(12, mouse_irq_handler);
     /* pic_clear_mask(12) automatically unmasks cascade line IRQ 2. */
     pic_clear_mask(12);
-    return 1;
-}
-
-void mouse_get_state(mouse_state_t *out) {
-    if (!out) {
-        return;
-    }
-    for (;;) {
-        uint32_t s1 = g_seq;
-        if ((s1 & 1U) != 0U) {
-            continue;
-        }
-        __asm__ volatile("" ::: "memory");
-        mouse_state_t snap = g_state;
-        __asm__ volatile("" ::: "memory");
-        uint32_t s2 = g_seq;
-        if (s1 == s2) {
-            *out = snap;
-            return;
-        }
-    }
-}
-
-int mouse_poll_event(mouse_event_t *out) {
-    if (!out) {
-        return 0;
-    }
-    uint32_t tail = g_tail;
-    if (tail == g_head) {
-        return 0;
-    }
-    __asm__ volatile("" ::: "memory");
-    *out = g_queue[tail];
-    __asm__ volatile("" ::: "memory");
-    g_tail = (tail + 1U) & MOUSE_QUEUE_MASK;
     return 1;
 }

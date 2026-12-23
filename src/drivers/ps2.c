@@ -15,8 +15,8 @@
 #define PS2_CFG_AUX_CLK_DIS  (1U << 5)
 #define PS2_CFG_TRANSLATE    (1U << 6)
 
-#define PS2_WAIT_LIMIT       100000U
-#define PS2_FLUSH_LIMIT      64U
+#define PS2_WAIT_LIMIT       500000U
+#define PS2_FLUSH_LIMIT      128U
 
 static int g_mouse_ready = 0;
 
@@ -69,6 +69,47 @@ int ps2_read_data(uint8_t *out) {
     }
     *out = io_inb(PS2_DATA);
     return 1;
+}
+
+/* Read a byte strictly from the keyboard port (AUX == 0). */
+int ps2_read_kbd_data(uint8_t *out) {
+    if (!out) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < PS2_WAIT_LIMIT; ++i) {
+        uint8_t st = io_inb(PS2_STATUS);
+        if ((st & PS2_SR_OBF) != 0U) {
+            if ((st & PS2_SR_AUX) == 0U) {
+                *out = io_inb(PS2_DATA);
+                return 1;
+            }
+            /* Leave AUX byte unread so touchpad packets are never stolen. */
+            return 0;
+        }
+    }
+    return 0;
+}
+
+/* Read a byte strictly from the aux/mouse/touchpad port (AUX == 1). */
+int ps2_read_aux_data(uint8_t *out) {
+    if (!out) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < PS2_WAIT_LIMIT; ++i) {
+        uint8_t st = io_inb(PS2_STATUS);
+        if ((st & PS2_SR_OBF) != 0U) {
+            uint8_t b = io_inb(PS2_DATA);
+            if ((st & PS2_SR_AUX) != 0U) {
+                *out = b;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+int ps2_write_kbd(uint8_t byte) {
+    return ps2_write_data(byte);
 }
 
 int ps2_write_mouse(uint8_t byte) {

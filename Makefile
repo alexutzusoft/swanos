@@ -47,6 +47,9 @@ LDFLAGS         := /subsystem:efi_application /entry:efi_main /base:0x400000 \
 
 QEMU_AUDIO_GUI      ?= pa,in.voices=0
 QEMU_AUDIO_HEADLESS ?= none
+QEMU_USB_FLAGS      := -device qemu-xhci,id=xhci \
+                       -device usb-kbd,bus=xhci.0 \
+                       -device usb-mouse,bus=xhci.0
 
 QEMU_BASE_FLAGS := -machine q35 \
                    -m 256M \
@@ -108,17 +111,17 @@ $(ISO): $(IMAGE)
 run: $(IMAGE)
 	@mkdir -p $(TMP_DIR)
 	@cp $(OVMF_VARS) $(VARS_TMP)
-	$(QEMU) $(QEMU_FLAGS) -audiodev $(QEMU_AUDIO_GUI),id=snd0 -device AC97,audiodev=snd0
+	$(QEMU) $(QEMU_FLAGS) $(QEMU_USB_FLAGS) -audiodev $(QEMU_AUDIO_GUI),id=snd0 -device AC97,audiodev=snd0
 
 run-iso: $(ISO)
 	@mkdir -p $(TMP_DIR)
 	@cp $(OVMF_VARS) $(VARS_TMP)
-	$(QEMU) $(QEMU_ISO_FLAGS) -audiodev $(QEMU_AUDIO_GUI),id=snd0 -device AC97,audiodev=snd0
+	$(QEMU) $(QEMU_ISO_FLAGS) $(QEMU_USB_FLAGS) -audiodev $(QEMU_AUDIO_GUI),id=snd0 -device AC97,audiodev=snd0
 
 run-headless: $(IMAGE)
 	@mkdir -p $(TMP_DIR)
 	@cp $(OVMF_VARS) $(VARS_TMP)
-	$(QEMU) $(QEMU_FLAGS) -audiodev $(QEMU_AUDIO_HEADLESS),id=snd0 -device AC97,audiodev=snd0 -display none -serial stdio
+	$(QEMU) $(QEMU_FLAGS) $(QEMU_USB_FLAGS) -audiodev $(QEMU_AUDIO_HEADLESS),id=snd0 -device AC97,audiodev=snd0 -display none -serial stdio
 
 test: $(IMAGE) $(ISO)
 	python3 tests/run_tests.py \

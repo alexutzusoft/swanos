@@ -12,17 +12,23 @@ extern "C" {
 void serial_write_str(const char *str);
 void serial_write_hex64(uint64_t value);
 
+/* Boot metadata */
+uint64_t boot_get_acpi_rsdp(void);
+
 /* Physical Memory Manager (PMM) */
 uint64_t pmm_get_total_pages(void);
 uint64_t pmm_get_free_pages(void);
 uint64_t pmm_get_used_pages(void);
 uint64_t pmm_alloc_page(void);
+uint64_t pmm_alloc_page_below(uint64_t max_phys_exclusive);
 void     pmm_free_page(uint64_t phys_addr);
 
 /* Page size and VMM leaf PTE flag constants */
 #define SWANOS_PAGE_SIZE 0x1000ULL
 #define VMM_PTE_PRESENT  (1ULL << 0)
 #define VMM_PTE_WRITABLE (1ULL << 1)
+#define VMM_PTE_PWT      (1ULL << 3)
+#define VMM_PTE_PCD      (1ULL << 4)
 
 /* Virtual Memory Manager (VMM) */
 uint64_t vmm_get_pml4(void);

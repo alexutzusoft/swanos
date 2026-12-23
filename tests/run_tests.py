@@ -551,6 +551,7 @@ class QemuSession:
         ovmf_vars: Path,
         enable_monitor: bool = False,
         enable_audio_wav: bool = False,
+        extra_args: Optional[list[str]] = None,
     ) -> None:
         self.drive_path = drive_path
         self.is_iso = is_iso
@@ -559,6 +560,7 @@ class QemuSession:
         self.ovmf_vars = ovmf_vars
         self.enable_monitor = enable_monitor
         self.enable_audio_wav = enable_audio_wav
+        self.extra_args = extra_args or []
 
         self.tmp_dir: Optional[Path] = None
         self.serial_path: Optional[Path] = None
@@ -602,6 +604,9 @@ class QemuSession:
                 "-device", "AC97,audiodev=snd0",
                 "-audiodev", f"wav,id=snd0,path={self.wav_path}",
             ])
+
+        if self.extra_args:
+            cmd.extend(self.extra_args)
 
         self._stderr_file = open(self.stderr_path, "wb")
         try:
@@ -1037,6 +1042,9 @@ def main(argv: list[str]) -> int:
         "qemu_boot_iso_256m",
         "qemu_boot_img_512m",
         "audio_pcm_wav",
+        "usb_xhci_hub_hid_live",
+        "usb_ehci_uhci_ohci_smoke",
+        "usb_hotplug_live",
     )
 
     if args.skip_qemu:
@@ -1260,6 +1268,181 @@ def main(argv: list[str]) -> int:
             return verify_audio_wav(session.wav_path)
 
     record_test(results, "audio_pcm_wav", _run_audio_wav)
+
+    # 5. Boot with xHCI + USB hub + keyboard + mouse + tablet behind hub
+    def _run_usb_xhci_hub_hid() -> str:
+        usb_args = [
+            "-device", "qemu-xhci,id=xhci",
+            "-device", "usb-hub,bus=xhci.0,port=1",
+            "-device", "usb-kbd,bus=xhci.0,port=1.1",
+            "-device", "usb-mouse,bus=xhci.0,port=1.2",
+            "-device", "usb-tablet,bus=xhci.0,port=1.3",
+        ]
+        with QemuSession(
+            drive_path=IMAGE_PATH,
+            is_iso=False,
+            memory_mb=256,
+            ovmf_code=ovmf_code,
+            ovmf_vars=ovmf_vars,
+            enable_monitor=True,
+            extra_args=usb_args,
+        ) as session:
+            log = session.wait_for_boot(args.timeout)
+            if args.verbose:
+                print_serial_log("usb_xhci_hub_hid_live", log)
+            check_serial_failures(log)
+            m = re.search(
+                r"usb: xhci=(\d+) ehci=(\d+) ohci=(\d+) uhci=(\d+) "
+                r"hubs=(\d+) kbd=(\d+) mouse=(\d+) tablet=(\d+)",
+                log,
+            )
+            if not m:
+                raise TestFailure(f"missing 'usb:' summary line in COM1 log:\n{log}")
+            xhci_n, hubs_n, kbd_n, mouse_n, tab_n = (
+                int(m.group(1)), int(m.group(5)), int(m.group(6)),
+                int(m.group(7)), int(m.group(8)),
+            )
+            if xhci_n < 1 or hubs_n < 1 or kbd_n < 1 or mouse_n < 1 or tab_n < 1:
+                raise TestFailure(f"unexpected USB counts: {m.group(0)}")
+            qemu_send_monitor_commands(session, [
+                "sendkey a",
+                "sendkey shift-b",
+                "sendkey caps_lock",
+                "sendkey c",
+                "mouse_move 120 80",
+            ])
+            deadline = time.monotonic() + 2.5
+            got_a = got_b = got_c = got_move = False
+            while time.monotonic() < deadline:
+                cur = session.read_serial()
+                check_serial_failures(cur)
+                if re.search(r"input: key=0x[0-9A-Fa-f]+ ch=a\b", cur):
+                    got_a = True
+                if re.search(r"input: key=0x[0-9A-Fa-f]+ ch=B\b", cur):
+                    got_b = True
+                if re.search(r"input: key=0x[0-9A-Fa-f]+ ch=C\b", cur):
+                    got_c = True
+                if re.search(r"input: mouse x=0x[0-9A-Fa-f]+ y=0x[0-9A-Fa-f]+", cur):
+                    got_move = True
+                if got_a and got_b and got_c and got_move:
+                    return f"{m.group(0)} | a,B,C(caps)+move OK"
+                time.sleep(0.05)
+            raise TestFailure(
+                f"USB xHCI input missing: a={got_a} B={got_b} C={got_c} move={got_move}"
+            )
+
+    record_test(results, "usb_xhci_hub_hid_live", _run_usb_xhci_hub_hid)
+
+    # 6. Boot with EHCI + companion UHCI + OHCI controllers
+    def _run_usb_legacy_smoke() -> str:
+        usb_args = [
+            "-device", "ich9-usb-ehci1,id=ehci",
+            "-device", "ich9-usb-uhci1,id=uhci,masterbus=ehci.0,firstport=0",
+            "-device", "pci-ohci,id=ohci",
+            "-device", "usb-kbd,bus=ohci.0",
+            "-device", "usb-mouse,bus=ehci.0",
+            "-device", "usb-tablet,bus=ehci.0",
+        ]
+        with QemuSession(
+            drive_path=IMAGE_PATH,
+            is_iso=False,
+            memory_mb=256,
+            ovmf_code=ovmf_code,
+            ovmf_vars=ovmf_vars,
+            enable_monitor=True,
+            extra_args=usb_args,
+        ) as session:
+            log = session.wait_for_boot(args.timeout)
+            if args.verbose:
+                print_serial_log("usb_ehci_uhci_ohci_smoke", log)
+            check_serial_failures(log)
+            m = re.search(
+                r"usb: xhci=(\d+) ehci=(\d+) ohci=(\d+) uhci=(\d+) "
+                r"hubs=(\d+) kbd=(\d+) mouse=(\d+) tablet=(\d+)",
+                log,
+            )
+            if not m:
+                raise TestFailure("missing 'usb:' summary line in COM1 log")
+            ehci_n, ohci_n, uhci_n = int(m.group(2)), int(m.group(3)), int(m.group(4))
+            kbd_n, mouse_n, tab_n = int(m.group(6)), int(m.group(7)), int(m.group(8))
+            if ehci_n < 1 or ohci_n < 1 or uhci_n < 1:
+                raise TestFailure(f"expected ehci+ohci+uhci >= 1: {m.group(0)}")
+            if kbd_n < 1 or mouse_n < 1 or tab_n < 1:
+                raise TestFailure(f"expected legacy kbd+mouse+tablet >= 1: {m.group(0)}")
+            qemu_send_monitor_commands(session, ["sendkey z", "mouse_move 30 20"])
+            deadline = time.monotonic() + 2.5
+            got_z = got_m = False
+            while time.monotonic() < deadline:
+                cur = session.read_serial()
+                check_serial_failures(cur)
+                if re.search(r"input: key=0x[0-9A-Fa-f]+ ch=z\b", cur):
+                    got_z = True
+                if re.search(r"input: mouse x=0x[0-9A-Fa-f]+ y=0x[0-9A-Fa-f]+", cur):
+                    got_m = True
+                if got_z and got_m:
+                    return f"{m.group(0)} | legacy z+move OK"
+                time.sleep(0.05)
+            raise TestFailure(f"legacy USB input missing: z={got_z} move={got_m}")
+
+    record_test(results, "usb_ehci_uhci_ohci_smoke", _run_usb_legacy_smoke)
+
+    # 7. Live USB hot-plug add/remove on xHCI
+    def _run_usb_hotplug() -> str:
+        usb_args = ["-device", "qemu-xhci,id=xhci"]
+        with QemuSession(
+            drive_path=IMAGE_PATH,
+            is_iso=False,
+            memory_mb=256,
+            ovmf_code=ovmf_code,
+            ovmf_vars=ovmf_vars,
+            enable_monitor=True,
+            extra_args=usb_args,
+        ) as session:
+            log = session.wait_for_boot(args.timeout)
+            if args.verbose:
+                print_serial_log("usb_hotplug_live", log)
+            check_serial_failures(log)
+            qemu_send_monitor_commands(session, [
+                "device_add usb-kbd,bus=xhci.0,id=hkbd",
+            ])
+            deadline = time.monotonic() + 3.0
+            attached = False
+            while time.monotonic() < deadline:
+                cur = session.read_serial()
+                check_serial_failures(cur)
+                if "usb: HID keyboard" in cur:
+                    attached = True
+                    break
+                time.sleep(0.05)
+            if not attached:
+                raise TestFailure("timed out waiting for hot-plugged USB keyboard attach")
+            qemu_send_monitor_commands(session, ["sendkey h"])
+            deadline = time.monotonic() + 2.0
+            got_h = False
+            while time.monotonic() < deadline:
+                cur = session.read_serial()
+                check_serial_failures(cur)
+                if re.search(r"input: key=0x[0-9A-Fa-f]+ ch=h\b", cur):
+                    got_h = True
+                    break
+                time.sleep(0.05)
+            if not got_h:
+                raise TestFailure("hot-plugged USB keyboard did not emit key 'h'")
+            qemu_send_monitor_commands(session, ["device_del hkbd"])
+            deadline = time.monotonic() + 3.0
+            detached = False
+            while time.monotonic() < deadline:
+                cur = session.read_serial()
+                check_serial_failures(cur)
+                if "usb: device detached" in cur:
+                    detached = True
+                    break
+                time.sleep(0.05)
+            if not detached:
+                raise TestFailure("timed out waiting for hot-plugged USB keyboard detach")
+            return "hot-plug attach + key 'h' + detach OK"
+
+    record_test(results, "usb_hotplug_live", _run_usb_hotplug)
 
     return print_summary(results)
 

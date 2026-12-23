@@ -12,6 +12,44 @@ efi_main:
     mov     rax, [rdx + ST_BOOT_SERVICES]
     mov     [efi_boot_services], rax
 
+    ; 0. Capture ACPI RSDP pointer from UEFI ConfigurationTable (prefer 2.0)
+    mov     qword [boot_info + BI_ACPI_RSDP], 0
+    mov     rcx, [rdx + ST_NUM_TABLES]
+    mov     r8, [rdx + ST_CONFIG_TABLE]
+    test    rcx, rcx
+    jz      .acpi_done
+    test    r8, r8
+    jz      .acpi_done
+    xor     r11d, r11d                  ; ACPI 1.0 fallback candidate
+    lea     r9, [efi_acpi20_guid]
+    lea     r10, [efi_acpi10_guid]
+.acpi_scan:
+    mov     rax, [r8]
+    cmp     rax, [r9]
+    jne     .acpi_chk_v1
+    mov     rax, [r8 + 8]
+    cmp     rax, [r9 + 8]
+    jne     .acpi_chk_v1
+    mov     rax, [r8 + 16]
+    mov     [boot_info + BI_ACPI_RSDP], rax
+    jmp     .acpi_done
+.acpi_chk_v1:
+    mov     rax, [r8]
+    cmp     rax, [r10]
+    jne     .acpi_next
+    mov     rax, [r8 + 8]
+    cmp     rax, [r10 + 8]
+    jne     .acpi_next
+    mov     r11, [r8 + 16]
+.acpi_next:
+    add     r8, 24                      ; sizeof(EFI_CONFIGURATION_TABLE)
+    dec     rcx
+    jnz     .acpi_scan
+    mov     [boot_info + BI_ACPI_RSDP], r11
+.acpi_done:
+
+    mov     rax, [efi_boot_services]
+
     ; 1. Locate EFI_GRAPHICS_OUTPUT_PROTOCOL
     lea     rcx, [efi_gop_guid]
     xor     rdx, rdx                    ; Registration = NULL
@@ -101,3 +139,8 @@ efi_main:
     cli
     hlt
     jmp     .halt_error
+
+; uint64_t boot_get_acpi_rsdp(void)
+boot_get_acpi_rsdp:
+    mov     rax, [boot_info + BI_ACPI_RSDP]
+    ret

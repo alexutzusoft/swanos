@@ -1,6 +1,8 @@
 #include "arch/irq.h"
 #include "drivers/ac97.h"
+#include "drivers/i2c/i2c_hid.h"
 #include "drivers/ps2.h"
+#include "drivers/usb/usb.h"
 #include "gui/gfx.h"
 #include "gui/gui.h"
 #include "kernel/swanos.h"
@@ -307,6 +309,9 @@ extern "C" void kernel_c_init(void) {
     pit_timer_init(100);
     pic_clear_mask(0);
 
+    // Initialize unified input layer before PS/2 and USB drivers.
+    input_init(fb_get_width(), fb_get_height());
+
     // Initialize 8042 PS/2 controller, keyboard, and mouse before enabling IRQs
     // so device command ACKs are consumed cleanly by polling.
     if (ps2_init(fb_get_width(), fb_get_height())) {
@@ -350,6 +355,46 @@ extern "C" void kernel_c_init(void) {
         serial_write_str("audio: AC97 not found\n");
     }
 
+    (void)usb_init(fb_get_width(), fb_get_height());
+    {
+        usb_stats_t us = {};
+        usb_get_stats(&us);
+        usb_log_str("usb: xhci=");
+        usb_log_u32(us.xhci_count);
+        usb_log_str(" ehci=");
+        usb_log_u32(us.ehci_count);
+        usb_log_str(" ohci=");
+        usb_log_u32(us.ohci_count);
+        usb_log_str(" uhci=");
+        usb_log_u32(us.uhci_count);
+        usb_log_str(" hubs=");
+        usb_log_u32(us.hubs);
+        usb_log_str(" kbd=");
+        usb_log_u32(us.keyboards);
+        usb_log_str(" mouse=");
+        usb_log_u32(us.mice);
+        usb_log_str(" tablet=");
+        usb_log_u32(us.tablets);
+        usb_log_str("\n");
+    }
+
+    (void)i2c_hid_init(fb_get_width(), fb_get_height());
+    {
+        i2c_hid_stats_t is = {};
+        i2c_hid_get_stats(&is);
+        usb_log_str("i2c: ctrl=");
+        usb_log_u32(is.ctrl_count);
+        usb_log_str(" intel=");
+        usb_log_u32(is.intel_ctrls);
+        usb_log_str(" amd=");
+        usb_log_u32(is.amd_ctrls);
+        usb_log_str(" acpi_dev=");
+        usb_log_u32(is.acpi_devices);
+        usb_log_str(" hid_ok=");
+        usb_log_u32(is.hid_devices);
+        usb_log_str("\n");
+    }
+
     if (gui_init()) {
         serial_write_str("gui: desktop ready\n");
     } else {
@@ -359,6 +404,9 @@ extern "C" void kernel_c_init(void) {
 
 extern "C" void kernel_c_poll(void) {
     ac97_poll();
+    usb_poll();
+    i2c_hid_poll();
+    input_poll();
 
     key_event_t kev;
     while (kbd_poll_event(&kev)) {

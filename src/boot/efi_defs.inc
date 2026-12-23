@@ -9,6 +9,8 @@ EFI_BUFFER_TOO_SMALL    equ 0x8000000000000005
 ; EFI_SYSTEM_TABLE offsets (x86-64)
 ST_CON_OUT              equ 0x40
 ST_BOOT_SERVICES        equ 0x60
+ST_NUM_TABLES           equ 0x68
+ST_CONFIG_TABLE         equ 0x70
 
 ; EFI_BOOT_SERVICES offsets (x86-64)
 BS_ALLOCATE_PAGES       equ 0x28
@@ -63,7 +65,8 @@ BI_MMAP_BASE            equ 0x28    ; qword: UEFI memory map buffer address
 BI_MMAP_SIZE            equ 0x30    ; qword: UEFI memory map byte size
 BI_MMAP_DESC_SIZE       equ 0x38    ; qword: memory descriptor stride in bytes
 BI_MMAP_DESC_VERSION    equ 0x40    ; dword: memory descriptor format version
-BOOT_INFO_SIZE          equ 0x48
+BI_ACPI_RSDP            equ 0x48    ; qword: ACPI RSDP physical address (0 = none)
+BOOT_INFO_SIZE          equ 0x50
 
 ; Memory map buffer size for ExitBootServices
 MMAP_BUFFER_SIZE        equ 0x8000  ; 32 KiB

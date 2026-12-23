@@ -1,8 +1,6 @@
 #include "arch/irq.h"
 #include "drivers/ps2.h"
 
-#define KBD_QUEUE_MASK (PS2_QUEUE_SIZE - 1U)
-
 /* US QWERTY Scancode Set 1 tables (indices 0x00..0x58) */
 static const char k_set1_normal[128] = {
     0,    0x1B, '1',  '2',  '3',  '4',  '5',  '6',  /* 0x00..0x07 */
@@ -32,10 +30,6 @@ static const char k_set1_shift[128] = {
     '2',  '3',  '0',  '.',  0,    0,    0,    0,    /* 0x50..0x57 */
 };
 
-static key_event_t       g_queue[PS2_QUEUE_SIZE];
-static volatile uint32_t g_head = 0;
-static volatile uint32_t g_tail = 0;
-
 static uint8_t g_extended = 0;
 static uint8_t g_shift_l  = 0;
 static uint8_t g_shift_r  = 0;
@@ -43,26 +37,13 @@ static uint8_t g_ctrl_l   = 0;
 static uint8_t g_ctrl_r   = 0;
 static uint8_t g_alt_l    = 0;
 static uint8_t g_alt_r    = 0;
-static uint8_t g_caps     = 0;
 
-static uint8_t current_modifiers(void) {
+static uint8_t ps2_non_lock_mods(void) {
     uint8_t mods = 0;
     if (g_shift_l || g_shift_r) mods |= KEY_MOD_SHIFT;
     if (g_ctrl_l  || g_ctrl_r)  mods |= KEY_MOD_CTRL;
     if (g_alt_l   || g_alt_r)   mods |= KEY_MOD_ALT;
-    if (g_caps)                 mods |= KEY_MOD_CAPS;
     return mods;
-}
-
-static void kbd_push_event(key_event_t ev) {
-    uint32_t head = g_head;
-    uint32_t next = (head + 1U) & KBD_QUEUE_MASK;
-    if (next == g_tail) {
-        return;
-    }
-    g_queue[head] = ev;
-    __asm__ volatile("" ::: "memory");
-    g_head = next;
 }
 
 static uint8_t map_extended_key(uint8_t code, char *ascii_out) {
@@ -84,6 +65,56 @@ static uint8_t map_extended_key(uint8_t code, char *ascii_out) {
     }
 }
 
+static uint8_t map_fn_key(uint8_t code) {
+    switch (code) {
+    case 0x3BU: return KEY_F1;
+    case 0x3CU: return KEY_F2;
+    case 0x3DU: return KEY_F3;
+    case 0x3EU: return KEY_F4;
+    case 0x3FU: return KEY_F5;
+    case 0x40U: return KEY_F6;
+    case 0x41U: return KEY_F7;
+    case 0x42U: return KEY_F8;
+    case 0x43U: return KEY_F9;
+    case 0x44U: return KEY_F10;
+    case 0x57U: return KEY_F11;
+    case 0x58U: return KEY_F12;
+    default:    return 0;
+    }
+}
+
+static void kbd_set_leds_callback(uint8_t led_mask) {
+    /*
+     * Runs outside IRQ context via input_poll().
+     * Remap USB HID LED bit order (0=Num, 1=Caps, 2=Scroll) to PS/2 0xED
+     * command bit order (0=Scroll, 1=Num, 2=Caps).
+     */
+    uint8_t ps2_val = 0U;
+    if (led_mask & INPUT_LED_SCROLL) ps2_val |= (1U << 0);
+    if (led_mask & INPUT_LED_NUM)    ps2_val |= (1U << 1);
+    if (led_mask & INPUT_LED_CAPS)   ps2_val |= (1U << 2);
+
+    /* Mask both keyboard and mouse IRQs and never steal AUX bytes. */
+    pic_set_mask(1);
+    pic_set_mask(12);
+
+    if ((io_inb(PS2_STATUS) & (PS2_SR_OBF | PS2_SR_AUX)) == 0U) {
+        if (ps2_write_kbd(0xEDU)) {
+            uint8_t resp = 0;
+            if (ps2_read_kbd_data(&resp) && resp == 0xFAU) {
+                if (ps2_write_kbd(ps2_val)) {
+                    (void)ps2_read_kbd_data(&resp);
+                }
+            }
+        }
+    }
+
+    pic_clear_mask(1);
+    if (ps2_mouse_ready()) {
+        pic_clear_mask(12);
+    }
+}
+
 static void kbd_irq_handler(uint32_t irq) {
     (void)irq;
 
@@ -97,7 +128,7 @@ static void kbd_irq_handler(uint32_t irq) {
         g_extended = 1U;
         return;
     }
-    if (sc == 0xE1U) {
+    if (sc == 0xE1U || sc == 0xFAU || sc == 0xFEU) {
         return;
     }
 
@@ -111,26 +142,60 @@ static void kbd_irq_handler(uint32_t irq) {
     if (ext) {
         if (code == 0x1DU) {
             g_ctrl_r = pressed;
-        } else if (code == 0x38U) {
+            input_set_ps2_modifiers(ps2_non_lock_mods());
+            return;
+        }
+        if (code == 0x38U) {
             g_alt_r = pressed;
+            input_set_ps2_modifiers(ps2_non_lock_mods());
+            return;
         }
     } else {
         switch (code) {
-        case 0x2AU: g_shift_l = pressed; break;
-        case 0x36U: g_shift_r = pressed; break;
-        case 0x1DU: g_ctrl_l  = pressed; break;
-        case 0x38U: g_alt_l   = pressed; break;
+        case 0x2AU:
+            g_shift_l = pressed;
+            input_set_ps2_modifiers(ps2_non_lock_mods());
+            return;
+        case 0x36U:
+            g_shift_r = pressed;
+            input_set_ps2_modifiers(ps2_non_lock_mods());
+            return;
+        case 0x1DU:
+            g_ctrl_l = pressed;
+            input_set_ps2_modifiers(ps2_non_lock_mods());
+            return;
+        case 0x38U:
+            g_alt_l = pressed;
+            input_set_ps2_modifiers(ps2_non_lock_mods());
+            return;
         case 0x3AU:
             if (pressed) {
-                g_caps = (uint8_t)!g_caps;
+                (void)input_toggle_lock(KEY_MOD_CAPS);
+                key_event_t lv = {KEY_CAPSLOCK, 0, kbd_get_modifiers(), 1U};
+                input_push_key(lv);
             }
-            break;
+            return;
+        case 0x45U:
+            if (pressed) {
+                (void)input_toggle_lock(KEY_MOD_NUM);
+                key_event_t lv = {KEY_NUMLOCK, 0, kbd_get_modifiers(), 1U};
+                input_push_key(lv);
+            }
+            return;
+        case 0x46U:
+            if (pressed) {
+                (void)input_toggle_lock(KEY_MOD_SCROLL);
+                key_event_t lv = {KEY_SCROLLLOCK, 0, kbd_get_modifiers(), 1U};
+                input_push_key(lv);
+            }
+            return;
         default:
             break;
         }
     }
 
-    const uint8_t mods = current_modifiers();
+    input_set_ps2_modifiers(ps2_non_lock_mods());
+    const uint8_t mods = kbd_get_modifiers();
     key_event_t ev;
     ev.key = code;
     ev.ascii = 0;
@@ -144,24 +209,28 @@ static void kbd_irq_handler(uint32_t irq) {
         }
         ev.key = mapped;
     } else {
-        char base = k_set1_normal[code];
-        if (base >= 'a' && base <= 'z') {
-            uint8_t upper = (uint8_t)(((mods & KEY_MOD_SHIFT) != 0U) ^
-                                      ((mods & KEY_MOD_CAPS) != 0U));
-            ev.ascii = upper ? k_set1_shift[code] : base;
-        } else if ((mods & KEY_MOD_SHIFT) != 0U) {
-            ev.ascii = k_set1_shift[code];
+        uint8_t fn = map_fn_key(code);
+        if (fn != 0U) {
+            ev.key = fn;
+            ev.ascii = 0;
         } else {
-            ev.ascii = base;
+            char base = k_set1_normal[code];
+            if (base >= 'a' && base <= 'z') {
+                uint8_t upper = (uint8_t)(((mods & KEY_MOD_SHIFT) != 0U) ^
+                                          ((mods & KEY_MOD_CAPS) != 0U));
+                ev.ascii = upper ? k_set1_shift[code] : base;
+            } else if ((mods & KEY_MOD_SHIFT) != 0U) {
+                ev.ascii = k_set1_shift[code];
+            } else {
+                ev.ascii = base;
+            }
         }
     }
 
-    kbd_push_event(ev);
+    input_push_key(ev);
 }
 
 void kbd_init(void) {
-    g_head = 0;
-    g_tail = 0;
     g_extended = 0;
     g_shift_l = 0;
     g_shift_r = 0;
@@ -169,41 +238,8 @@ void kbd_init(void) {
     g_ctrl_r = 0;
     g_alt_l = 0;
     g_alt_r = 0;
-    g_caps = 0;
 
+    input_register_led_listener(kbd_set_leds_callback);
     irq_register_handler(1, kbd_irq_handler);
     pic_clear_mask(1);
-}
-
-int kbd_poll_event(key_event_t *out) {
-    if (!out) {
-        return 0;
-    }
-    uint32_t tail = g_tail;
-    if (tail == g_head) {
-        return 0;
-    }
-    __asm__ volatile("" ::: "memory");
-    *out = g_queue[tail];
-    __asm__ volatile("" ::: "memory");
-    g_tail = (tail + 1U) & KBD_QUEUE_MASK;
-    return 1;
-}
-
-int kbd_poll_char(char *out) {
-    if (!out) {
-        return 0;
-    }
-    key_event_t ev;
-    while (kbd_poll_event(&ev)) {
-        if (ev.pressed && ev.ascii != '\0') {
-            *out = ev.ascii;
-            return 1;
-        }
-    }
-    return 0;
-}
-
-uint8_t kbd_get_modifiers(void) {
-    return current_modifiers();
 }

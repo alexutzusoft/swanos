@@ -594,6 +594,58 @@ pmm_alloc_page:
     xor     eax, eax
     ret
 
+; pmm_alloc_page_below(uint64 max_phys_exclusive [rcx]) -> uint64 phys_addr [rax]
+; Allocates one free 4 KiB physical page strictly below max_phys_exclusive.
+; Returns 0 if no free page exists below the limit.
+pmm_alloc_page_below:
+    mov     r8, [pmm_bitmap_phys]
+    test    r8, r8
+    jz      .oom_low
+    cmp     qword [pmm_free_pages], 0
+    je      .oom_low
+
+    mov     r9, rcx
+    shr     r9, PMM_PAGE_SHIFT          ; r9 = limit_pfn (exclusive)
+    mov     rax, [pmm_total_pages]
+    cmp     r9, rax
+    jbe     .lim_ok
+    mov     r9, rax
+.lim_ok:
+    test    r9, r9
+    jz      .oom_low
+
+    lea     r10, [r9 + 63]
+    shr     r10, 6                      ; r10 = qword count covering [0, r9)
+    xor     ecx, ecx
+.scan_low:
+    cmp     rcx, r10
+    jae     .oom_low
+    mov     rax, [r8 + rcx * 8]
+    cmp     rax, -1
+    jne     .found_low
+    inc     rcx
+    jmp     .scan_low
+
+.found_low:
+    not     rax
+    bsf     rdx, rax
+    mov     rax, rcx
+    shl     rax, 6
+    add     rax, rdx
+    cmp     rax, r9
+    jae     .oom_low
+
+    bts     qword [r8 + rcx * 8], rdx
+    dec     qword [pmm_free_pages]
+    inc     qword [pmm_used_pages]
+
+    shl     rax, PMM_PAGE_SHIFT
+    ret
+
+.oom_low:
+    xor     eax, eax
+    ret
+
 ; pmm_free_page(uint64 phys_addr [rcx])
 ; Frees a previously allocated 4 KiB physical page frame. Ignores null,
 ; misaligned, out-of-range, or already-free addresses (guards double-free).
