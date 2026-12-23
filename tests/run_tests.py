@@ -10,7 +10,9 @@ rendering + animation via QEMU monitor screendumps.
 from __future__ import annotations
 
 import argparse
+import array
 from dataclasses import dataclass
+import math
 import os
 from pathlib import Path
 import re
@@ -22,6 +24,7 @@ import sys
 import tempfile
 import time
 from typing import Callable, Optional
+import wave
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -434,6 +437,7 @@ def parse_and_verify_boot_log(log: str, expected_version: str) -> BootMetrics:
         ("ps2", r"ps2: keyboard OK, mouse OK"),
         ("irq_init", r"irq: PIC remapped \(0x20-0x2F\), PIT Ch0 100 Hz, sti OK"),
         ("irq_ok", r"irq: ticks=(0x[0-9A-Fa-f]+) self-test OK"),
+        ("audio", r"audio: AC97 (ready \(48000 Hz 16-bit stereo\)|not found)"),
         ("gui", r"gui: desktop ready"),
     ]
 
@@ -546,6 +550,7 @@ class QemuSession:
         ovmf_code: Path,
         ovmf_vars: Path,
         enable_monitor: bool = False,
+        enable_audio_wav: bool = False,
     ) -> None:
         self.drive_path = drive_path
         self.is_iso = is_iso
@@ -553,10 +558,12 @@ class QemuSession:
         self.ovmf_code = ovmf_code
         self.ovmf_vars = ovmf_vars
         self.enable_monitor = enable_monitor
+        self.enable_audio_wav = enable_audio_wav
 
         self.tmp_dir: Optional[Path] = None
         self.serial_path: Optional[Path] = None
         self.monitor_sock: Optional[Path] = None
+        self.wav_path: Optional[Path] = None
         self.stderr_path: Optional[Path] = None
         self.proc: Optional[subprocess.Popen[bytes]] = None
         self._stderr_file = None
@@ -588,6 +595,13 @@ class QemuSession:
         if self.enable_monitor:
             self.monitor_sock = self.tmp_dir / "m.sock"
             cmd.extend(["-monitor", f"unix:{self.monitor_sock},server,nowait"])
+
+        if self.enable_audio_wav:
+            self.wav_path = self.tmp_dir / "out.wav"
+            cmd.extend([
+                "-device", "AC97,audiodev=snd0",
+                "-audiodev", f"wav,id=snd0,path={self.wav_path}",
+            ])
 
         self._stderr_file = open(self.stderr_path, "wb")
         try:
@@ -643,7 +657,7 @@ class QemuSession:
             time.sleep(0.02)
         raise TestFailure("timed out waiting for QEMU monitor socket")
 
-    def close(self) -> None:
+    def close_process(self) -> None:
         if self.proc is not None:
             if self.proc.poll() is None:
                 self.proc.terminate()
@@ -660,6 +674,8 @@ class QemuSession:
             finally:
                 self._stderr_file = None
 
+    def close(self) -> None:
+        self.close_process()
         if self.tmp_dir is not None:
             shutil.rmtree(self.tmp_dir, ignore_errors=True)
             self.tmp_dir = None
@@ -854,6 +870,47 @@ def verify_framebuffer_frames(frame1_path: Path, frame2_path: Path) -> str:
     )
 
 
+def verify_audio_wav(wav_path: Path) -> str:
+    if not wav_path.is_file():
+        raise TestFailure(f"WAV output file missing: {wav_path}")
+
+    with wave.open(str(wav_path), "rb") as wf:
+        nch = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        framerate = wf.getframerate()
+        nframes = wf.getnframes()
+        raw = wf.readframes(nframes)
+
+    if nframes <= 0 or not raw:
+        raise TestFailure("WAV file contains zero audio frames")
+    if sampwidth != 2:
+        raise TestFailure(f"expected 16-bit PCM WAV (sampwidth=2), got {sampwidth}")
+
+    samples = array.array("h")
+    samples.frombytes(raw)
+    if sys.byteorder != "little":
+        samples.byteswap()
+
+    if not samples:
+        raise TestFailure("WAV file contains zero PCM samples")
+
+    peak = 0
+    sum_sq = 0
+    for s in samples:
+        val = abs(s)
+        if val > peak:
+            peak = val
+        sum_sq += s * s
+    rms = math.sqrt(sum_sq / len(samples))
+
+    if peak <= 500:
+        raise TestFailure(f"WAV peak amplitude too low ({peak} <= 500); audio may be silent")
+    if rms <= 100.0:
+        raise TestFailure(f"WAV RMS amplitude too low ({rms:.1f} <= 100); audio may be silent")
+
+    return f"{framerate}Hz {nch}ch, {nframes:,} frames, peak={peak}, rms={rms:.0f}"
+
+
 # ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
@@ -979,6 +1036,7 @@ def main(argv: list[str]) -> int:
         "ps2_input_live",
         "qemu_boot_iso_256m",
         "qemu_boot_img_512m",
+        "audio_pcm_wav",
     )
 
     if args.skip_qemu:
@@ -1174,6 +1232,34 @@ def main(argv: list[str]) -> int:
             )
 
     record_test(results, "qemu_boot_img_512m", _run_512m_boot)
+
+    # 4. Boot build/swanos.img (256M) with AC97 + WAV backend and verify real PCM audio
+    def _run_audio_wav() -> str:
+        with QemuSession(
+            drive_path=IMAGE_PATH,
+            is_iso=False,
+            memory_mb=256,
+            ovmf_code=ovmf_code,
+            ovmf_vars=ovmf_vars,
+            enable_monitor=False,
+            enable_audio_wav=True,
+        ) as session:
+            try:
+                log = session.wait_for_boot(args.timeout)
+            finally:
+                if args.verbose:
+                    print_serial_log("audio_pcm_wav", session.read_serial())
+            if "audio: AC97 ready (48000 Hz 16-bit stereo)" not in log:
+                raise TestFailure("missing 'audio: AC97 ready (48000 Hz 16-bit stereo)' in COM1 log")
+            # Let the 480 ms startup chime finish playing completely through AC97 DMA.
+            time.sleep(0.9)
+            check_serial_failures(session.read_serial())
+            # Terminate QEMU cleanly so the WAV header is flushed before parsing.
+            session.close_process()
+            assert session.wav_path is not None
+            return verify_audio_wav(session.wav_path)
+
+    record_test(results, "audio_pcm_wav", _run_audio_wav)
 
     return print_summary(results)
 

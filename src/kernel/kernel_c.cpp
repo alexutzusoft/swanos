@@ -1,5 +1,7 @@
 #include "arch/irq.h"
+#include "drivers/ac97.h"
 #include "drivers/ps2.h"
+#include "gui/gfx.h"
 #include "gui/gui.h"
 #include "kernel/swanos.h"
 #include "mm/heap.h"
@@ -337,6 +339,17 @@ extern "C" void kernel_c_init(void) {
         serial_write_str("irq: self-test FAILED\n");
     }
 
+    if (ac97_init()) {
+        char rate_buf[16];
+        fmt_u64_dec(rate_buf, sizeof(rate_buf), ac97_get_sample_rate());
+        serial_write_str("audio: AC97 ready (");
+        serial_write_str(rate_buf);
+        serial_write_str(" Hz 16-bit stereo)\n");
+        ac97_play_chime();
+    } else {
+        serial_write_str("audio: AC97 not found\n");
+    }
+
     if (gui_init()) {
         serial_write_str("gui: desktop ready\n");
     } else {
@@ -345,6 +358,8 @@ extern "C" void kernel_c_init(void) {
 }
 
 extern "C" void kernel_c_poll(void) {
+    ac97_poll();
+
     key_event_t kev;
     while (kbd_poll_event(&kev)) {
         gui_on_key(&kev);

@@ -1,5 +1,6 @@
 #include "apps/apps.h"
 #include "arch/irq.h"
+#include "drivers/ac97.h"
 #include "gui/gfx.h"
 #include "kernel/swanos.h"
 #include "mm/heap.h"
@@ -133,6 +134,9 @@ void cmd_help(void) {
     term_push_line("uptime         show HH:MM:SS uptime", LINE_MUTED);
     term_push_line("echo <text>    print text", LINE_MUTED);
     term_push_line("open <app>     welcome status terminal calc notes clock", LINE_MUTED);
+    term_push_line("beep [hz] [ms] play sine tone", LINE_MUTED);
+    term_push_line("chime          play startup chime", LINE_MUTED);
+    term_push_line("vol [0-100]    get or set volume", LINE_MUTED);
     term_push_line("ping           print tick count", LINE_MUTED);
     term_push_line("about          system summary", LINE_MUTED);
 }
@@ -228,6 +232,125 @@ void cmd_about(void) {
     term_push_line("NASM + C11/C++20, zero libc, GOP GUI desktop.", LINE_MUTED);
 }
 
+bool parse_u32_token(const char **pp, uint32_t *out) {
+    if (!pp || !*pp || !out) {
+        return false;
+    }
+    const char *p = *pp;
+    while (*p == ' ' || *p == '\t') {
+        ++p;
+    }
+    if (*p < '0' || *p > '9') {
+        return false;
+    }
+    uint64_t val = 0;
+    while (*p >= '0' && *p <= '9') {
+        val = val * 10ULL + static_cast<uint64_t>(*p - '0');
+        if (val > 0xFFFFFFFFULL) {
+            val = 0xFFFFFFFFULL;
+        }
+        ++p;
+    }
+    *out = static_cast<uint32_t>(val);
+    *pp = p;
+    return true;
+}
+
+void cmd_beep(const char *arg) {
+    if (!ac97_is_ready()) {
+        term_push_line("Audio not available.", LINE_MUTED);
+        return;
+    }
+
+    uint32_t freq = 440U;
+    uint32_t ms   = 250U;
+    const char *p = arg ? arg : "";
+    while (*p == ' ' || *p == '\t') {
+        ++p;
+    }
+    if (*p != '\0') {
+        if (!parse_u32_token(&p, &freq)) {
+            term_push_line("Usage: beep [freq] [ms]", LINE_MUTED);
+            return;
+        }
+        while (*p == ' ' || *p == '\t') {
+            ++p;
+        }
+        if (*p != '\0') {
+            if (!parse_u32_token(&p, &ms)) {
+                term_push_line("Usage: beep [freq] [ms]", LINE_MUTED);
+                return;
+            }
+            while (*p == ' ' || *p == '\t') {
+                ++p;
+            }
+            if (*p != '\0') {
+                term_push_line("Usage: beep [freq] [ms]", LINE_MUTED);
+                return;
+            }
+        }
+    }
+
+    if (freq < 60U)   freq = 60U;
+    if (freq > 4000U) freq = 4000U;
+    if (ms < 30U)     ms = 30U;
+    if (ms > 650U)    ms = 650U;
+
+    ac97_play_tone(freq, ms, 100U);
+
+    char buf[kLineCols];
+    fmt_copy(buf, sizeof(buf), "Beep ");
+    fmt_append_u64_dec(buf, sizeof(buf), freq);
+    fmt_append(buf, sizeof(buf), " Hz (");
+    fmt_append_u64_dec(buf, sizeof(buf), ms);
+    fmt_append(buf, sizeof(buf), " ms)");
+    term_push_line(buf, LINE_ACCENT);
+}
+
+void cmd_chime(void) {
+    if (!ac97_is_ready()) {
+        term_push_line("Audio not available.", LINE_MUTED);
+        return;
+    }
+    ac97_play_chime();
+    term_push_line("Playing startup chime...", LINE_ACCENT);
+}
+
+void cmd_vol(const char *arg) {
+    if (!ac97_is_ready()) {
+        term_push_line("Audio not available.", LINE_MUTED);
+        return;
+    }
+    const char *p = arg ? arg : "";
+    while (*p == ' ' || *p == '\t') {
+        ++p;
+    }
+    if (*p != '\0') {
+        uint32_t level = 0U;
+        if (!parse_u32_token(&p, &level)) {
+            term_push_line("Usage: vol [0-100]", LINE_MUTED);
+            return;
+        }
+        while (*p == ' ' || *p == '\t') {
+            ++p;
+        }
+        if (*p != '\0') {
+            term_push_line("Usage: vol [0-100]", LINE_MUTED);
+            return;
+        }
+        if (level > 100U) {
+            level = 100U;
+        }
+        ac97_set_volume(static_cast<uint8_t>(level));
+    }
+
+    char buf[kLineCols];
+    fmt_copy(buf, sizeof(buf), "Volume: ");
+    fmt_append_u64_dec(buf, sizeof(buf), ac97_get_volume());
+    fmt_append(buf, sizeof(buf), "%");
+    term_push_line(buf, LINE_ACCENT);
+}
+
 void term_exec(const char *raw) {
     if (!raw) {
         return;
@@ -274,6 +397,12 @@ void term_exec(const char *raw) {
         term_push_line(arg, LINE_NORMAL);
     } else if (str_eq_ci(verb, "open")) {
         cmd_open(arg);
+    } else if (str_eq_ci(verb, "beep")) {
+        cmd_beep(arg);
+    } else if (str_eq_ci(verb, "chime")) {
+        cmd_chime();
+    } else if (str_eq_ci(verb, "vol")) {
+        cmd_vol(arg);
     } else if (str_eq_ci(verb, "ping")) {
         cmd_ping();
     } else if (str_eq_ci(verb, "about")) {

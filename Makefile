@@ -45,6 +45,9 @@ CXXFLAGS        := $(COMMON_CC_FLAGS) -std=c++20 -fno-exceptions -fno-rtti \
 LDFLAGS         := /subsystem:efi_application /entry:efi_main /base:0x400000 \
                    /version:$(VERSION_MAJOR).$(VERSION_MINOR) /nodefaultlib
 
+QEMU_AUDIO_GUI      ?= pa
+QEMU_AUDIO_HEADLESS ?= none
+
 QEMU_BASE_FLAGS := -machine q35 \
                    -m 256M \
                    -net none \
@@ -105,17 +108,17 @@ $(ISO): $(IMAGE)
 run: $(IMAGE)
 	@mkdir -p $(TMP_DIR)
 	@cp $(OVMF_VARS) $(VARS_TMP)
-	$(QEMU) $(QEMU_FLAGS)
+	$(QEMU) $(QEMU_FLAGS) -audiodev $(QEMU_AUDIO_GUI),id=snd0 -device AC97,audiodev=snd0
 
 run-iso: $(ISO)
 	@mkdir -p $(TMP_DIR)
 	@cp $(OVMF_VARS) $(VARS_TMP)
-	$(QEMU) $(QEMU_ISO_FLAGS)
+	$(QEMU) $(QEMU_ISO_FLAGS) -audiodev $(QEMU_AUDIO_GUI),id=snd0 -device AC97,audiodev=snd0
 
 run-headless: $(IMAGE)
 	@mkdir -p $(TMP_DIR)
 	@cp $(OVMF_VARS) $(VARS_TMP)
-	$(QEMU) $(QEMU_FLAGS) -display none -serial stdio
+	$(QEMU) $(QEMU_FLAGS) -audiodev $(QEMU_AUDIO_HEADLESS),id=snd0 -device AC97,audiodev=snd0 -display none -serial stdio
 
 test: $(IMAGE) $(ISO)
 	python3 tests/run_tests.py \

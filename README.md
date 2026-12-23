@@ -1,5 +1,5 @@
 > [!IMPORTANT]
-> SwanOS is an early prototype. It boots into 64-bit long mode and opens a minimal interactive desktop with draggable windows, a Terminal shell, Calculator, Notes, Clock, and live system metrics.
+> SwanOS is an early prototype. It boots into 64-bit long mode and opens a minimal interactive desktop with draggable windows, a Terminal shell, Calculator, Notes, Clock, AC97 PCM audio, and live system metrics.
 
 # SwanOS — UEFI x86-64 OS (**NASM + C/C++**)
 
@@ -78,6 +78,10 @@ SwanOS uses hybrid NASM assembly and freestanding C/C++ (Clang + `lld-link`) as 
 | `src/drivers/framebuffer.asm` | Double-buffered GOP framebuffer driver (pixels, spans, rects, lines, scaled text). |
 | `src/drivers/serial.asm` | Polling COM1 (`0x3F8`) 16550 UART serial driver (`115200 8N1`) for headless logging. |
 | `src/drivers/pit.c` | PIT Channel 0 periodic IRQ 0 timer (100 Hz tick counter and uptime helper). |
+| `src/drivers/pci.h` | Type 1 PCI configuration space scanner declarations. |
+| `src/drivers/pci.c` | PCI config space read/write, device/class lookup, and bus-master I/O enable. |
+| `src/drivers/ac97.h` | Intel 82801AA AC97 real PCM audio driver API declarations. |
+| `src/drivers/ac97.c` | AC97 16-bit stereo 48 kHz DMA ring buffer driver with integer sine synthesis. |
 | `src/drivers/ps2.h` | Shared 8042 PS/2 controller, keyboard, and mouse event/state API. |
 | `src/drivers/ps2.c` | 8042 PS/2 controller init, bounded I/O waits, buffer flush, and aux write helper. |
 | `src/drivers/keyboard.c` | PS/2 keyboard driver (IRQ 1, Scancode Set 1, modifiers, extended keys, ring buffer). |
@@ -130,7 +134,7 @@ Run the automated test suite (static artifact/PE32+/ISO checks, headless QEMU bo
 make test
 ```
 
-Verified locally: `make clean && make && make test` produces `build/swanos.img` (`16,777,216` bytes) containing a `112,128`-byte PE32+ `BOOTX64.EFI` (`Machine=0x8664`, `Subsystem=10`, `EP=0x1000`, `.reloc` present with 24 `DIR64` entries) and passes `9/9` automated checks across artifact layout, QEMU boots (`.img`, `.iso`, `512M`), COM1 self-tests, live PS/2 keyboard + mouse input, and animated desktop rendering.
+Verified locally: `make clean && make && make test` produces `build/swanos.img` (`16,777,216` bytes) containing a `120,320`-byte PE32+ `BOOTX64.EFI` (`Machine=0x8664`, `Subsystem=10`, `EP=0x1000`, `.reloc` present with 24 `DIR64` entries) and passes `10/10` automated checks across artifact layout, QEMU boots (`.img`, `.iso`, `512M`), COM1 self-tests, live PS/2 keyboard + mouse input, animated desktop rendering, and AC97 PCM `.wav` waveform capture.
 
 ## Transparency
 

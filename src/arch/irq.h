@@ -8,9 +8,13 @@ extern "C" {
 #endif
 
 /* Port I/O helpers (implemented in src/arch/irq.asm) */
-void    io_outb(uint16_t port, uint8_t value);
-uint8_t io_inb(uint16_t port);
-void    io_wait(void);
+void     io_outb(uint16_t port, uint8_t value);
+uint8_t  io_inb(uint16_t port);
+void     io_outw(uint16_t port, uint16_t value);
+uint16_t io_inw(uint16_t port);
+void     io_outl(uint16_t port, uint32_t value);
+uint32_t io_inl(uint16_t port);
+void     io_wait(void);
 
 /* CPU interrupt helpers (implemented in src/arch/irq.asm) */
 void irq_enable(void);

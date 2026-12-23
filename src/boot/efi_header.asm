@@ -41,6 +41,10 @@ global vmm_map_page
 global vmm_unmap_page
 global io_outb
 global io_inb
+global io_outw
+global io_inw
+global io_outl
+global io_inl
 global io_wait
 global irq_enable
 global irq_disable

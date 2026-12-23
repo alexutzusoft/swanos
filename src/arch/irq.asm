@@ -29,6 +29,34 @@ io_inb:
     in      al, dx
     ret
 
+; io_outw(uint16_t port [cx], uint16_t value [dx])
+io_outw:
+    mov     ax, dx
+    mov     dx, cx
+    out     dx, ax
+    ret
+
+; io_inw(uint16_t port [cx]) -> uint16_t [ax]
+io_inw:
+    mov     dx, cx
+    xor     eax, eax
+    in      ax, dx
+    ret
+
+; io_outl(uint16_t port [cx], uint32_t value [edx])
+io_outl:
+    mov     eax, edx
+    mov     dx, cx
+    out     dx, eax
+    ret
+
+; io_inl(uint16_t port [cx]) -> uint32_t [eax]
+io_inl:
+    mov     dx, cx
+    xor     eax, eax
+    in      eax, dx
+    ret
+
 ; io_wait()
 ; Small I/O delay using unused POST port 0x80 for legacy PIC/chipset settling.
 io_wait:
