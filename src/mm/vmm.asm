@@ -579,10 +579,9 @@ vmm_init:
     jmp     .desc_loop
 
 .map_explicit:
-    ; 2a. Loaded SwanOS image [dos_header, image_end)
-    lea     rcx, [dos_header]
-    lea     rdx, [image_end]
-    sub     rdx, rcx
+    ; 2a. Loaded SwanOS image [__ImageBase, __ImageBase + SizeOfImage)
+    call    image_get_bounds            ; rax = base, rdx = size
+    mov     rcx, rax
     mov     r8, VMM_PTE_PRESENT | VMM_PTE_WRITABLE
     call    _vmm_identity_map_range
     test    eax, eax

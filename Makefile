@@ -1,4 +1,6 @@
 ASM         := nasm
+CLANG       := clang
+LLD_LINK    := lld-link
 QEMU        := qemu-system-x86_64
 XORRISO     := xorriso
 OVMF_CODE   := /usr/share/OVMF/OVMF_CODE_4M.fd
@@ -10,12 +12,37 @@ ISO         := $(BUILD_DIR)/swanos.iso
 IMAGE_MB    := 16
 
 TMP_DIR     := /tmp/swanos-build
+OBJ_DIR     := $(TMP_DIR)/obj
 EFI_OUT     := $(TMP_DIR)/BOOTX64.EFI
 ISO_DIR     := $(TMP_DIR)/iso
 VARS_TMP    := $(TMP_DIR)/OVMF_VARS.fd
 
+VERSION_MAJOR := $(shell awk '/^%define[ \t]+SWANOS_VERSION_MAJOR[ \t]+/{print $$3}' src/version.inc | tr -d '\r')
+VERSION_MINOR := $(shell awk '/^%define[ \t]+SWANOS_VERSION_MINOR[ \t]+/{print $$3}' src/version.inc | tr -d '\r')
+VERSION_PATCH := $(shell awk '/^%define[ \t]+SWANOS_VERSION_PATCH[ \t]+/{print $$3}' src/version.inc | tr -d '\r')
+VERSION       := $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_PATCH)
+
 ENTRY       := src/boot/efi_header.asm
-SOURCES     := $(shell find src -type f \( -name '*.asm' -o -name '*.inc' \))
+ASM_SOURCES := $(shell find src -type f \( -name '*.asm' -o -name '*.inc' \))
+C_SOURCES   := $(shell find src -type f -name '*.c' | sort)
+CXX_SOURCES := $(shell find src -type f -name '*.cpp' | sort)
+HEADERS     := $(shell find src -type f \( -name '*.h' -o -name '*.hpp' \))
+SOURCES     := $(ASM_SOURCES) $(C_SOURCES) $(CXX_SOURCES) $(HEADERS)
+
+ENTRY_OBJ   := $(TMP_DIR)/efi_header.obj
+C_OBJS      := $(patsubst src/%.c,$(OBJ_DIR)/%.c.obj,$(C_SOURCES))
+CXX_OBJS    := $(patsubst src/%.cpp,$(OBJ_DIR)/%.cpp.obj,$(CXX_SOURCES))
+OBJS        := $(ENTRY_OBJ) $(C_OBJS) $(CXX_OBJS)
+
+ASM_FLAGS       := -f win64 -I.
+COMMON_CC_FLAGS := -target x86_64-unknown-windows -ffreestanding \
+                   -fno-stack-protector -mno-stack-arg-probe -mno-red-zone \
+                   -fno-builtin -O2 -Wall -Wextra -Isrc
+CFLAGS          := $(COMMON_CC_FLAGS) -std=c11
+CXXFLAGS        := $(COMMON_CC_FLAGS) -std=c++20 -fno-exceptions -fno-rtti \
+                   -fno-threadsafe-statics -fno-use-cxa-atexit
+LDFLAGS         := /subsystem:efi_application /entry:efi_main /base:0x400000 \
+                   /version:$(VERSION_MAJOR).$(VERSION_MINOR) /nodefaultlib
 
 QEMU_BASE_FLAGS := -machine q35 \
                    -m 256M \
@@ -36,14 +63,27 @@ all: $(IMAGE) $(ISO)
 iso: $(ISO)
 
 $(IMAGE): $(SOURCES)
-	@mkdir -p $(BUILD_DIR) $(TMP_DIR)
-	$(ASM) -f bin -I. $(ENTRY) -o $(EFI_OUT)
+	@mkdir -p $(BUILD_DIR) $(TMP_DIR) $(OBJ_DIR)
+	$(ASM) $(ASM_FLAGS) $(ENTRY) -o $(ENTRY_OBJ)
+	@for src in $(C_SOURCES); do \
+		out="$(OBJ_DIR)/$${src#src/}.obj"; \
+		mkdir -p "$$(dirname "$$out")"; \
+		echo "$(CLANG) $(CFLAGS) -c $$src -o $$out"; \
+		$(CLANG) $(CFLAGS) -c "$$src" -o "$$out" || exit 1; \
+	done
+	@for src in $(CXX_SOURCES); do \
+		out="$(OBJ_DIR)/$${src#src/}.obj"; \
+		mkdir -p "$$(dirname "$$out")"; \
+		echo "$(CLANG) $(CXXFLAGS) -c $$src -o $$out"; \
+		$(CLANG) $(CXXFLAGS) -c "$$src" -o "$$out" || exit 1; \
+	done
+	$(LLD_LINK) $(LDFLAGS) /out:$(EFI_OUT) $(OBJS)
 	@dd if=/dev/zero of=$(IMAGE) bs=1M count=$(IMAGE_MB) status=none
 	@mformat -i $(IMAGE) -v SWANOS ::
 	@mmd -i $(IMAGE) ::/EFI ::/EFI/BOOT
 	@mcopy -i $(IMAGE) $(EFI_OUT) ::/EFI/BOOT/BOOTX64.EFI
 	@rm -rf $(TMP_DIR)
-	@echo "Built $(IMAGE)"
+	@echo "Built $(IMAGE) (SwanOS v$(VERSION))"
 
 $(ISO): $(IMAGE)
 	@mkdir -p $(BUILD_DIR) $(ISO_DIR)/EFI/BOOT

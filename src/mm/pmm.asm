@@ -14,6 +14,15 @@ PMM_PAGE_SHIFT      equ 12
 PMM_LOW_MEM_END     equ 0x0000000000100000  ; Keep low 1 MiB reserved
 PMM_MAX_PHYS_ADDR   equ 0x0000001000000000  ; 64 GiB hard cap (<= 2 MiB bitmap)
 
+; Helper: image_get_bounds() -> rax = ImageBase, rdx = SizeOfImage
+; Reads the PE32+ OptionalHeader.SizeOfImage from __ImageBase so callers
+; cover all linked sections (.text, .rdata, .data, .bss, .reloc).
+image_get_bounds:
+    lea     rax, [__ImageBase]
+    mov     ecx, [rax + 0x3C]           ; DOS header e_lfanew
+    mov     edx, [rax + rcx + 24 + 56]  ; PE32+ OptionalHeader.SizeOfImage (offset 0x38)
+    ret
+
 ; Helper: _pmm_clamp_conv_range(EFI_MEMORY_DESCRIPTOR *desc [rbx])
 ; Validates EfiConventionalMemory descriptor, clamps to [0, PMM_MAX_PHYS_ADDR),
 ; aligns start UP and end DOWN to 4 KiB.
@@ -133,9 +142,10 @@ _pmm_find_bitmap_slot:
     lea     r10, [rax + rdi]            ; r10 = cand_end
     mov     r11, rax                    ; r11 = cand_start
 
-    ; Check 1: loaded SwanOS image [dos_header, image_end)
-    lea     r8, [dos_header]
-    lea     r9, [image_end]
+    ; Check 1: loaded SwanOS image [__ImageBase, __ImageBase + SizeOfImage)
+    call    image_get_bounds            ; rax = base, rdx = size
+    mov     r8, rax
+    lea     r9, [rax + rdx]
     and     r8, ~(PMM_PAGE_SIZE - 1)
     add     r9, PMM_PAGE_SIZE - 1
     and     r9, ~(PMM_PAGE_SIZE - 1)
@@ -460,10 +470,9 @@ pmm_init:
     mov     rdx, PMM_LOW_MEM_END
     call    pmm_mark_range_used
 
-    ; 5b. Loaded SwanOS image [dos_header, image_end)
-    lea     rcx, [dos_header]
-    lea     rdx, [image_end]
-    sub     rdx, rcx
+    ; 5b. Loaded SwanOS image [__ImageBase, __ImageBase + SizeOfImage)
+    call    image_get_bounds            ; rax = base, rdx = size
+    mov     rcx, rax
     call    pmm_mark_range_used
 
     ; 5c. GOP framebuffer

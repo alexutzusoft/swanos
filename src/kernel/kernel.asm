@@ -256,6 +256,7 @@ kernel_main:
     call    serial_write_str
 
 .pmm_done:
+    call    kernel_c_init
     call    cube_init
 
     ; Draw static background and centered "SwanOS" title once
