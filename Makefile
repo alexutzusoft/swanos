@@ -45,7 +45,7 @@ CXXFLAGS        := $(COMMON_CC_FLAGS) -std=c++20 -fno-exceptions -fno-rtti \
 LDFLAGS         := /subsystem:efi_application /entry:efi_main /base:0x400000 \
                    /version:$(VERSION_MAJOR).$(VERSION_MINOR) /nodefaultlib
 
-QEMU_AUDIO_GUI      ?= pa
+QEMU_AUDIO_GUI      ?= pa,in.voices=0
 QEMU_AUDIO_HEADLESS ?= none
 
 QEMU_BASE_FLAGS := -machine q35 \
