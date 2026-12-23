@@ -4,6 +4,7 @@
 #include "drivers/ps2.h"
 #include "drivers/rtc.h"
 #include "drivers/usb/usb.h"
+#include "fs/storage_init.h"
 #include "gui/gfx.h"
 #include "gui/gui.h"
 #include "kernel/swanos.h"
@@ -414,6 +415,8 @@ extern "C" void kernel_c_init(void) {
         usb_log_u32(is.hid_devices);
         usb_log_str("\n");
     }
+
+    (void)storage_init();
 
     if (gui_init()) {
         serial_write_str("gui: desktop ready\n");

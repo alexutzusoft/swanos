@@ -24,15 +24,20 @@ import sys
 import tempfile
 import time
 from typing import Callable, Optional
+import uuid
 import wave
+import zlib
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 VERSION_INC = ROOT_DIR / "src" / "version.inc"
 IMAGE_PATH = ROOT_DIR / "build" / "swanos.img"
 ISO_PATH = ROOT_DIR / "build" / "swanos.iso"
+DATA_IMAGE_PATH = ROOT_DIR / "build" / "data.img"
 
 EXPECTED_IMAGE_SIZE = 16 * 1024 * 1024
+EXPECTED_DATA_IMAGE_SIZE = 64 * 1024 * 1024
+SWANFS_PART_GUID_LE = uuid.UUID("5357414E-4653-4F53-0001-5357414E4F53").bytes_le
 EXPECTED_ENTRY_POINT = 0x1000
 EXPECTED_MACHINE_AMD64 = 0x8664
 EXPECTED_PE32_PLUS_MAGIC = 0x020B
@@ -244,6 +249,97 @@ def test_hybrid_iso() -> str:
     return f"{iso_size:,} bytes, El Torito UEFI + GPT ESP"
 
 
+def _crc32c(data: bytes) -> int:
+    poly = 0x82F63B78
+    c = 0xFFFFFFFF
+    for b in data:
+        c ^= b
+        for _ in range(8):
+            c = (poly ^ (c >> 1)) if (c & 1) else (c >> 1)
+    return (c ^ 0xFFFFFFFF) & 0xFFFFFFFF
+
+
+def test_data_image() -> str:
+    if not DATA_IMAGE_PATH.is_file():
+        raise TestFailure(f"missing {DATA_IMAGE_PATH}")
+    size = DATA_IMAGE_PATH.stat().st_size
+    if size != EXPECTED_DATA_IMAGE_SIZE:
+        raise TestFailure(
+            f"unexpected data image size: {size} bytes (expected {EXPECTED_DATA_IMAGE_SIZE})"
+        )
+    data = DATA_IMAGE_PATH.read_bytes()
+
+    # Protective MBR
+    if struct.unpack_from("<H", data, 510)[0] != 0xAA55:
+        raise TestFailure("data.img missing MBR 0xAA55 signature")
+    if data[446 + 4] != 0xEE:
+        raise TestFailure("data.img missing GPT protective partition type 0xEE")
+
+    # Primary & backup GPT header checks
+    def _verify_gpt(hdr_lba: int) -> tuple[int, int, int, int]:
+        off = hdr_lba * 512
+        hdr = bytearray(data[off : off + 92])
+        if hdr[:8] != b"EFI PART":
+            raise TestFailure(f"invalid GPT signature at LBA {hdr_lba}")
+        saved_crc = struct.unpack_from("<I", hdr, 16)[0]
+        struct.pack_into("<I", hdr, 16, 0)
+        if (zlib.crc32(bytes(hdr)) & 0xFFFFFFFF) != saved_crc:
+            raise TestFailure(f"GPT header CRC32 mismatch at LBA {hdr_lba}")
+        part_lba, nent, esz, pcrc = struct.unpack_from("<QIII", hdr, 72)
+        arr = data[part_lba * 512 : part_lba * 512 + nent * esz]
+        if (zlib.crc32(arr) & 0xFFFFFFFF) != pcrc:
+            raise TestFailure(f"GPT partition array CRC32 mismatch at LBA {hdr_lba}")
+        tguid = arr[:16]
+        if tguid != SWANFS_PART_GUID_LE:
+            raise TestFailure("GPT partition 1 does not have SwanFS type GUID")
+        first_lba, last_lba = struct.unpack_from("<QQ", arr, 32)
+        return first_lba, last_lba, part_lba, nent
+
+    total_secs = size // 512
+    p_first, p_last, _, _ = _verify_gpt(1)
+    b_first, b_last, _, _ = _verify_gpt(total_secs - 1)
+    if (p_first, p_last) != (b_first, b_last):
+        raise TestFailure("primary and backup GPT partition bounds disagree")
+
+    # SwanFS primary + backup superblock checks
+    part_off = p_first * 512
+    part_len = (p_last - p_first + 1) * 512
+    total_blks = part_len // 4096
+
+    def _verify_sb(blk_idx: int) -> tuple[int, int, int]:
+        sb = bytearray(data[part_off + blk_idx * 4096 : part_off + (blk_idx + 1) * 4096])
+        if sb[:8] != b"SWANFS01":
+            raise TestFailure(f"bad SwanFS magic at block {blk_idx}")
+        ver, bsz = struct.unpack_from("<II", sb, 8)
+        if ver != 1 or bsz != 4096:
+            raise TestFailure(f"unexpected SwanFS version/block_size: {ver}/{bsz}")
+        saved_crc = struct.unpack_from("<I", sb, 0x7C)[0]
+        struct.pack_into("<I", sb, 0x7C, 0)
+        if _crc32c(bytes(sb)) != saved_crc:
+            raise TestFailure(f"SwanFS superblock CRC32C mismatch at block {blk_idx}")
+        inode_start, inode_blocks, data_start = struct.unpack_from("<QQQ", sb, 0x38)
+        return inode_start, inode_blocks, data_start
+
+    istart, _, _ = _verify_sb(0)
+    _verify_sb(total_blks - 1)
+
+    # Check seeded root directory entries
+    root_ino_off = part_off + istart * 4096 + 128  # inode 1
+    root_blk = struct.unpack_from("<Q", data, root_ino_off + 0x40)[0]
+    root_off = part_off + root_blk * 4096
+    names: set[str] = set()
+    for i in range(32):
+        ent = data[root_off + i * 128 : root_off + (i + 1) * 128]
+        ino, _, _, nlen = struct.unpack_from("<IIIB", ent, 0)
+        if ino != 0:
+            names.add(ent[13 : 13 + nlen].decode("ascii", errors="replace"))
+    for req in ("WELCOME.TXT", "DOCS", "NOTES.TXT"):
+        if req not in names:
+            raise TestFailure(f"seeded entry {req!r} missing from SwanFS root: {sorted(names)}")
+
+    return f"{size:,} bytes, GPT+SwanFS CRC OK, seeded={sorted(names)}"
+
+
 def rva_to_file_offset(
     rva: int,
     size: int,
@@ -445,6 +541,9 @@ def parse_and_verify_boot_log(log: str, expected_version: str) -> BootMetrics:
         ("irq_init", r"irq: PIC remapped \(0x20-0x2F\), PIT Ch0 100 Hz, sti OK"),
         ("irq_ok", r"irq: ticks=(0x[0-9A-Fa-f]+) self-test OK"),
         ("audio", r"audio: AC97 (ready \(48000 Hz 16-bit stereo\)|not found)"),
+        ("storage", r"storage: blk=(\d+) ahci=(\d+)"),
+        ("vfs", r"vfs: C=(\S+) B=(\S+) R=ramfs V=devfs"),
+        ("fs_ok", r"fs: self-test OK"),
         ("gui", r"gui: desktop ready"),
     ]
 
@@ -752,6 +851,30 @@ def qemu_screendump(session: QemuSession, out_paths: list[Path], delay_sec: floa
             reply = _recv_until_prompt(sock, timeout_sec=10.0)
             if "Error" in reply or "error:" in reply.lower():
                 raise TestFailure(f"QEMU screendump failed: {reply.strip()}")
+
+
+def _char_to_sendkey(ch: str) -> str:
+    special = {
+        " ": "spc",
+        ":": "shift-semicolon",
+        "\\": "backslash",
+        ".": "dot",
+        "-": "minus",
+        "_": "shift-minus",
+        "/": "slash",
+        "\n": "ret",
+    }
+    if ch in special:
+        return special[ch]
+    if "A" <= ch <= "Z":
+        return f"shift-{ch.lower()}"
+    return ch
+
+
+def qemu_type_line(session: QemuSession, text: str) -> None:
+    cmds = [f"sendkey {_char_to_sendkey(ch)}" for ch in text]
+    cmds.append("sendkey ret")
+    qemu_send_monitor_commands(session, cmds)
 
 
 def qemu_send_monitor_commands(session: QemuSession, commands: list[str]) -> None:
@@ -1062,6 +1185,7 @@ def main(argv: list[str]) -> int:
     record_test(results, "version_macros", _run_version)
     record_test(results, "disk_image", test_disk_image)
     record_test(results, "hybrid_iso", test_hybrid_iso)
+    record_test(results, "data_image", test_data_image)
 
     def _run_pe() -> str:
         if version_info is None:
@@ -1080,6 +1204,7 @@ def main(argv: list[str]) -> int:
         "usb_xhci_hub_hid_live",
         "usb_ehci_uhci_ohci_smoke",
         "usb_hotplug_live",
+        "ahci_swanfs_persist",
     )
 
     if args.skip_qemu:
@@ -1479,6 +1604,87 @@ def main(argv: list[str]) -> int:
             return "hot-plug attach + key 'h' + detach OK"
 
     record_test(results, "usb_hotplug_live", _run_usb_hotplug)
+
+    # 8. AHCI + SwanFS persistent read/write across QEMU reboot
+    def _run_ahci_persist() -> str:
+        if not DATA_IMAGE_PATH.is_file():
+            raise TestFailure(f"missing {DATA_IMAGE_PATH}")
+        with tempfile.TemporaryDirectory(prefix="swanos-persist-") as td:
+            temp_data = Path(td) / "data.img"
+            shutil.copy2(DATA_IMAGE_PATH, temp_data)
+            data_args = ["-drive", f"format=raw,file={temp_data}"]
+
+            # Boot #1: write C:\PERSIST.TXT + sync
+            with QemuSession(
+                drive_path=IMAGE_PATH,
+                is_iso=False,
+                memory_mb=256,
+                ovmf_code=ovmf_code,
+                ovmf_vars=ovmf_vars,
+                enable_monitor=True,
+                extra_args=data_args,
+            ) as s1:
+                log1 = s1.wait_for_boot(args.timeout)
+                if args.verbose:
+                    print_serial_log("ahci_swanfs_persist#1", log1)
+                check_serial_failures(log1)
+                if "vfs: C=swanfs B=fat16 R=ramfs V=devfs" not in log1:
+                    raise TestFailure(f"unexpected VFS mounts on boot #1:\n{log1}")
+                if "fs: self-test OK" not in log1:
+                    raise TestFailure("missing 'fs: self-test OK' on boot #1")
+
+                time.sleep(0.15)
+                qemu_type_line(s1, "write C:\\PERSIST.TXT swanfs-persist-ok")
+                time.sleep(0.1)
+                qemu_type_line(s1, "sync")
+
+                deadline = time.monotonic() + 4.0
+                synced = False
+                while time.monotonic() < deadline:
+                    cur = s1.read_serial()
+                    check_serial_failures(cur)
+                    if "term: sync OK" in cur:
+                        synced = True
+                        break
+                    time.sleep(0.05)
+                if not synced:
+                    raise TestFailure("timed out waiting for 'term: sync OK' on boot #1")
+
+            # Boot #2: reboot with same temp data.img and read C:\PERSIST.TXT back
+            with QemuSession(
+                drive_path=IMAGE_PATH,
+                is_iso=False,
+                memory_mb=256,
+                ovmf_code=ovmf_code,
+                ovmf_vars=ovmf_vars,
+                enable_monitor=True,
+                extra_args=data_args,
+            ) as s2:
+                log2 = s2.wait_for_boot(args.timeout)
+                if args.verbose:
+                    print_serial_log("ahci_swanfs_persist#2", log2)
+                check_serial_failures(log2)
+                if "vfs: C=swanfs B=fat16 R=ramfs V=devfs" not in log2:
+                    raise TestFailure(f"unexpected VFS mounts on boot #2:\n{log2}")
+
+                time.sleep(0.15)
+                qemu_type_line(s2, "cat C:\\PERSIST.TXT")
+                deadline = time.monotonic() + 4.0
+                verified = False
+                while time.monotonic() < deadline:
+                    cur = s2.read_serial()
+                    check_serial_failures(cur)
+                    if "term: cat swanfs-persist-ok" in cur:
+                        verified = True
+                        break
+                    time.sleep(0.05)
+                if not verified:
+                    raise TestFailure(
+                        f"persisted file mismatch on boot #2:\n{s2.read_serial()}"
+                    )
+            return "C=swanfs B=fat16, WAL write+sync -> reboot -> cat OK"
+
+    record_test(results, "ahci_swanfs_persist", _run_ahci_persist)
 
     return print_summary(results)
 

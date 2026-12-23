@@ -11,9 +11,13 @@ Window *app_terminal_create(void);
 Window *app_calculator_create(void);
 Window *app_notes_create(void);
 Window *app_clock_create(void);
+Window *app_explorer_create(void);
+
+/* Open a file directly in Notes (shows and focuses Notes window). */
+void app_notes_open_file(const char *path);
 
 /* Open/restore and focus a window by name (case-insensitive).
- * Supported: welcome, status, terminal, calc/calculator, notes, clock. */
+ * Supported: welcome, status, terminal, calc/calculator, notes, clock, explorer/files. */
 void app_open_by_name(const char *name);
 
 /* Reset built-in app windows to their default desktop positions and visibility. */

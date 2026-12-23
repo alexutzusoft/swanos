@@ -9,7 +9,9 @@ OVMF_VARS   := /usr/share/OVMF/OVMF_VARS_4M.fd
 BUILD_DIR   := build
 IMAGE       := $(BUILD_DIR)/swanos.img
 ISO         := $(BUILD_DIR)/swanos.iso
+DATA_IMAGE  := $(BUILD_DIR)/data.img
 IMAGE_MB    := 16
+DATA_MB     := 64
 
 TMP_DIR     := /tmp/swanos-build
 OBJ_DIR     := $(TMP_DIR)/obj
@@ -58,16 +60,24 @@ QEMU_BASE_FLAGS := -machine q35 \
                    -drive if=pflash,format=raw,file=$(VARS_TMP)
 
 QEMU_FLAGS      := $(QEMU_BASE_FLAGS) \
-                   -drive format=raw,file=$(IMAGE)
+                   -drive format=raw,file=$(IMAGE) \
+                   -drive format=raw,file=$(DATA_IMAGE)
 
 QEMU_ISO_FLAGS  := $(QEMU_BASE_FLAGS) \
-                   -drive format=raw,media=cdrom,readonly=on,file=$(ISO)
+                   -drive format=raw,media=cdrom,readonly=on,file=$(ISO) \
+                   -drive format=raw,file=$(DATA_IMAGE)
 
-.PHONY: all iso run run-iso run-headless test test-fast clean
+.PHONY: all iso data run run-iso run-headless test test-fast clean
 
-all: $(IMAGE) $(ISO)
+all: $(IMAGE) $(ISO) $(DATA_IMAGE)
 
 iso: $(ISO)
+
+data: $(DATA_IMAGE)
+
+$(DATA_IMAGE): tools/mkswanfs.py
+	@mkdir -p $(BUILD_DIR)
+	python3 tools/mkswanfs.py -o $(DATA_IMAGE) --size-mb $(DATA_MB) --label SWANOS
 
 $(IMAGE): $(SOURCES)
 	@mkdir -p $(BUILD_DIR) $(TMP_DIR) $(OBJ_DIR)
@@ -108,27 +118,27 @@ $(ISO): $(IMAGE)
 	@rm -rf $(TMP_DIR)
 	@echo "Built $(ISO)"
 
-run: $(IMAGE)
+run: $(IMAGE) $(DATA_IMAGE)
 	@mkdir -p $(TMP_DIR)
 	@cp $(OVMF_VARS) $(VARS_TMP)
 	$(QEMU) $(QEMU_FLAGS) $(QEMU_USB_FLAGS) -audiodev $(QEMU_AUDIO_GUI),id=snd0 -device AC97,audiodev=snd0
 
-run-iso: $(ISO)
+run-iso: $(ISO) $(DATA_IMAGE)
 	@mkdir -p $(TMP_DIR)
 	@cp $(OVMF_VARS) $(VARS_TMP)
 	$(QEMU) $(QEMU_ISO_FLAGS) $(QEMU_USB_FLAGS) -audiodev $(QEMU_AUDIO_GUI),id=snd0 -device AC97,audiodev=snd0
 
-run-headless: $(IMAGE)
+run-headless: $(IMAGE) $(DATA_IMAGE)
 	@mkdir -p $(TMP_DIR)
 	@cp $(OVMF_VARS) $(VARS_TMP)
 	$(QEMU) $(QEMU_FLAGS) $(QEMU_USB_FLAGS) -audiodev $(QEMU_AUDIO_HEADLESS),id=snd0 -device AC97,audiodev=snd0 -display none -serial stdio
 
-test: $(IMAGE) $(ISO)
+test: $(IMAGE) $(ISO) $(DATA_IMAGE)
 	python3 tests/run_tests.py \
 		$(if $(filter command line environment,$(origin OVMF_CODE)),--ovmf-code $(OVMF_CODE)) \
 		$(if $(filter command line environment,$(origin OVMF_VARS)),--ovmf-vars $(OVMF_VARS))
 
-test-fast: $(IMAGE) $(ISO)
+test-fast: $(IMAGE) $(ISO) $(DATA_IMAGE)
 	python3 tests/run_tests.py --skip-qemu
 
 clean:

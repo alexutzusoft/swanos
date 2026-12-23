@@ -614,18 +614,20 @@ bool gui_init(void) {
     gui_add_label(g_welcome_win, 18, 58, "Drag title bars. Type in Terminal.", GUI_COLOR_TEXT_MUTED, 1);
     gui_add_label(g_welcome_win, 18, 74, "Click taskbar pills or buttons below.", GUI_COLOR_TEXT_MUTED, 1);
 
-    gui_add_button(g_welcome_win, 18,  114, 118, 32, "Terminal", on_welcome_launch,
+    gui_add_button(g_welcome_win, 18,  114, 92, 32, "Terminal", on_welcome_launch,
                    const_cast<char *>("terminal"));
-    gui_add_button(g_welcome_win, 150, 114, 118, 32, "Calc",     on_welcome_launch,
-                   const_cast<char *>("calc"));
-    gui_add_button(g_welcome_win, 282, 114, 118, 32, "Notes",    on_welcome_launch,
+    gui_add_button(g_welcome_win, 116, 114, 92, 32, "Files",    on_welcome_launch,
+                   const_cast<char *>("explorer"));
+    gui_add_button(g_welcome_win, 214, 114, 92, 32, "Notes",    on_welcome_launch,
                    const_cast<char *>("notes"));
+    gui_add_button(g_welcome_win, 312, 114, 92, 32, "Calc",     on_welcome_launch,
+                   const_cast<char *>("calc"));
 
-    gui_add_button(g_welcome_win, 18,  158, 118, 32, "Clock",    on_welcome_launch,
+    gui_add_button(g_welcome_win, 18,  158, 124, 32, "Clock",   on_welcome_launch,
                    const_cast<char *>("clock"));
-    gui_add_button(g_welcome_win, 150, 158, 118, 32, "Status",   on_welcome_launch,
+    gui_add_button(g_welcome_win, 148, 158, 124, 32, "Status",  on_welcome_launch,
                    const_cast<char *>("status"));
-    gui_add_button(g_welcome_win, 282, 158, 118, 32, "Reset",    on_welcome_reset);
+    gui_add_button(g_welcome_win, 278, 158, 124, 32, "Reset",   on_welcome_reset);
 
     apps_init();
     g_active = true;
