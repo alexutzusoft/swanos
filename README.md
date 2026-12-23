@@ -2,7 +2,7 @@
 
 SwanOS is an x86-64 UEFI operating system written in NASM assembly and freestanding C11/C++20, compiled with Clang and linked by `lld-link` into a PE32+ `BOOTX64.EFI` binary with no standard C runtime.
 
-On boot, the kernel captures the UEFI GOP framebuffer, ACPI RSDP, and memory map, exits Boot Services, and initializes its own GDT, IDT, memory managers, kernel heap, device drivers (PIC, PIT, RTC, AC97 audio, PS/2, USB xHCI/EHCI/OHCI/UHCI, and I2C HID), and the full storage/VFS/filesystem stack (AHCI, NVMe, IDE/ATA PIO, USB Mass Storage BOT + hot-plug, RAMDisk, GPT/MBR, 1 MiB LRU block cache, SwanFS v1 with WAL, FAT12/16/32, RamFS, and DevFS). It then launches a double-buffered desktop window manager with draggable windows, a taskbar UTC clock, and built-in Welcome, System Status, File Explorer, Terminal, Calculator, Notes, and Clock windows. If GUI initialization fails, it falls back to a 3D spinning cube loop.
+On boot, the kernel exits UEFI Boot Services and initializes core tables, memory, hardware drivers, and the full storage/VFS/filesystem stack. It then launches a double-buffered desktop with built-in apps, falling back to a spinning 3D cube if GUI initialization fails.
 
 ## Storage, VFS & Filesystems
 
