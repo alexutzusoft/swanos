@@ -1,3 +1,4 @@
+#include "arch/irq.h"
 #include "drivers/usb/usb.h"
 #include "kernel/swanos.h"
 #include "mm/heap.h"
@@ -28,8 +29,10 @@ void *memcpy(void *dst, const void *src, size_t count);
 #define EHCI_CMD_HCRESET     (1U << 1)
 #define EHCI_CMD_PSE         (1U << 4)
 #define EHCI_CMD_ASE         (1U << 5)
+#define EHCI_CMD_IAAD        (1U << 6)
 
 /* USBSTS bits */
+#define EHCI_STS_IAA         (1U << 5)
 #define EHCI_STS_HCH         (1U << 12)
 
 /* PORTSC bits */
@@ -343,6 +346,11 @@ static int ehci_control_xfer(usb_hc_t *hc, usb_device_t *dev,
 }
 
 static int ehci_configure_ep(usb_hc_t *hc, usb_device_t *dev, usb_endpoint_t *ep) {
+    if (ep->type == USB_EP_TYPE_BULK) {
+        ep->toggle = 0U;
+        ep->hc_priv = NULL;
+        return 1;
+    }
     ehci_ctrl_t *ec = (ehci_ctrl_t *)hc->priv;
     ehci_intr_ep_t *ie = NULL;
     uint32_t idx = 0U;
@@ -390,6 +398,10 @@ static int ehci_configure_ep(usb_hc_t *hc, usb_device_t *dev, usb_endpoint_t *ep
 
 static void ehci_free_ep(usb_hc_t *hc, usb_device_t *dev, usb_endpoint_t *ep) {
     (void)dev;
+    if (ep->type == USB_EP_TYPE_BULK) {
+        ep->hc_priv = NULL;
+        return;
+    }
     ehci_ctrl_t *ec = (ehci_ctrl_t *)hc->priv;
     ehci_intr_ep_t *ie = (ehci_intr_ep_t *)ep->hc_priv;
     if (!ec || !ie || !ie->used) {
@@ -465,6 +477,129 @@ static int ehci_poll_intr_in(usb_hc_t *hc, usb_device_t *dev,
     return 1;
 }
 
+static void ehci_wait_async_advance(ehci_ctrl_t *ec) {
+    ehci_w32(ec->op, EHCI_OP_USBSTS, EHCI_STS_IAA);
+    ehci_w32(ec->op, EHCI_OP_USBCMD, ehci_r32(ec->op, EHCI_OP_USBCMD) | EHCI_CMD_IAAD);
+    for (uint32_t t = 0; t < 2000U; ++t) {
+        if ((ehci_r32(ec->op, EHCI_OP_USBSTS) & EHCI_STS_IAA) != 0U) {
+            ehci_w32(ec->op, EHCI_OP_USBSTS, EHCI_STS_IAA);
+            return;
+        }
+        __asm__ volatile("pause");
+    }
+    usb_delay_ms(1U);
+}
+
+static int ehci_bulk_xfer(usb_hc_t *hc, usb_device_t *dev,
+                          usb_endpoint_t *ep, void *data, uint32_t len,
+                          uint32_t *actual_len, uint32_t timeout_ms) {
+    ehci_ctrl_t *ec = (ehci_ctrl_t *)hc->priv;
+    if (actual_len) {
+        *actual_len = 0U;
+    }
+    if (!ec || !ep || (len > 0U && !data)) {
+        return USB_BULK_ERR;
+    }
+
+    int is_in = (ep->addr & 0x80U) != 0U;
+    uint32_t ep_num = (uint32_t)(ep->addr & 0x0FU);
+    uint8_t *ptr = (uint8_t *)data;
+    uint32_t rem = len;
+    uint32_t total = 0U;
+    uint32_t per_wait = (timeout_ms > 0U) ? timeout_ms : 5000U;
+
+    ehci_qh_t *qh = &ec->qh_pool[30];
+    uint32_t qh_phys = (uint32_t)(ec->qh_pool_phys + 30ULL * sizeof(ehci_qh_t));
+    ehci_qtd_t *qtd = &ec->qtd_pool[3];
+    uint32_t qtd_phys = (uint32_t)(ec->qtd_pool_phys + 3ULL * sizeof(ehci_qtd_t));
+    uint32_t buf_phys = (uint32_t)ec->bounce_phys;
+
+    do {
+        uint32_t chunk = (rem > SWANOS_PAGE_SIZE) ? SWANOS_PAGE_SIZE : rem;
+        if (!is_in && chunk > 0U) {
+            memcpy(ec->bounce, ptr, chunk);
+        }
+
+        memset(qtd, 0, sizeof(*qtd));
+        qtd->next     = EHCI_LINK_TERM;
+        qtd->alt_next = EHCI_LINK_TERM;
+        qtd->token    = EHCI_QTD_ACTIVE |
+                        (is_in ? EHCI_QTD_PID_IN : EHCI_QTD_PID_OUT) |
+                        EHCI_QTD_CERR(3) | EHCI_QTD_LEN(chunk) |
+                        (ep->toggle ? EHCI_QTD_DT : 0U);
+        ehci_qtd_fill_buf(qtd, buf_phys, (uint16_t)chunk);
+
+        memset(qh, 0, sizeof(*qh));
+        qh->horiz_link = ec->async_head_phys | EHCI_LINK_TYPE_QH;
+        uint32_t ep_char = (uint32_t)dev->address |
+                           (ep_num << 8) |
+                           (ehci_speed_enc(dev->speed) << 12) |
+                           (1U << 14) | /* DTC */
+                           ((uint32_t)ep->max_packet << 16) |
+                           (4U << 28);  /* RL = 4 */
+        qh->ep_char = ep_char;
+        uint32_t ep_cap = (1U << 30); /* Mult = 1 */
+        if (dev->speed != USB_SPEED_HIGH && dev->tt_hub_addr != 0U) {
+            ep_cap |= ((uint32_t)dev->tt_hub_addr << 16) | ((uint32_t)dev->tt_port << 23);
+        }
+        qh->ep_cap       = ep_cap;
+        qh->next_qtd     = qtd_phys;
+        qh->alt_next_qtd = EHCI_LINK_TERM;
+
+        __asm__ volatile("" ::: "memory");
+        ec->async_head->horiz_link = qh_phys | EHCI_LINK_TYPE_QH;
+
+        int done = 0;
+        uint32_t tok = 0U;
+        int use_pit = (pit_get_hz() != 0U);
+        uint64_t deadline = use_pit ? (pit_get_uptime_ms() + (uint64_t)per_wait) : 0ULL;
+        for (uint32_t t = 0; t < 20000000U; ++t) {
+            tok = *(volatile uint32_t *)&qtd->token;
+            if ((tok & EHCI_QTD_ACTIVE) == 0U) {
+                done = 1;
+                break;
+            }
+            if (use_pit && (t & 0xFFU) == 0xFFU && pit_get_uptime_ms() >= deadline) {
+                break;
+            }
+            __asm__ volatile("pause");
+        }
+
+        ec->async_head->horiz_link = ec->async_head_phys | EHCI_LINK_TYPE_QH;
+        ehci_wait_async_advance(ec);
+
+        if (!done) {
+            if (actual_len) *actual_len = total;
+            return USB_BULK_ERR;
+        }
+        if ((tok & EHCI_QTD_HALTED) != 0U) {
+            if (actual_len) *actual_len = total;
+            /* No bus error bits (0x38) -> device STALL. */
+            return ((tok & 0x38U) == 0U) ? USB_BULK_STALL : USB_BULK_ERR;
+        }
+
+        uint32_t remain = (tok >> 16) & 0x7FFFU;
+        uint32_t got = (remain <= chunk) ? (chunk - remain) : 0U;
+        ep->toggle = (uint8_t)((tok >> 31) & 1U);
+        if (is_in && got > 0U) {
+            memcpy(ptr, ec->bounce, got);
+        }
+        total += got;
+        if (chunk > 0U) {
+            ptr += got;
+            rem -= chunk;
+        }
+        if (got < chunk) {
+            break;
+        }
+    } while (rem > 0U);
+
+    if (actual_len) {
+        *actual_len = total;
+    }
+    return USB_BULK_OK;
+}
+
 static const usb_hc_ops_t g_ehci_ops = {
     .reset_port        = ehci_reset_port,
     .port_connected    = ehci_port_connected,
@@ -476,7 +611,9 @@ static const usb_hc_ops_t g_ehci_ops = {
     .update_ep0_mps    = NULL,
     .configure_ep      = ehci_configure_ep,
     .free_ep           = ehci_free_ep,
+    .reset_ep          = NULL,
     .control_xfer      = ehci_control_xfer,
+    .bulk_xfer         = ehci_bulk_xfer,
     .start_intr_in     = ehci_start_intr_in,
     .poll_intr_in      = ehci_poll_intr_in,
     .poll_events       = NULL,

@@ -7,9 +7,14 @@
 extern "C" {
 #endif
 
-/* Initializes block registry, cache, AHCI, partition scan, VFS, filesystems,
- * auto-mounts C:\, B:\, R:\, V:\, and runs boot self-tests (incl. WAL crash replay). */
+/* Initializes block registry, cache, AHCI/NVMe/IDE/USB-MSC, partition scan, VFS,
+ * filesystems, auto-mounts C:\, B:\, R:\, V:\ (+ extra drives on D:\..Z:\),
+ * and runs boot self-tests (incl. WAL crash replay). */
 bool storage_init(void);
+
+/* Drains queued USB/block hot-plug attach events, scans partitions, and
+ * auto-mounts volumes on the first free drive letter in D:\..Z:\. */
+void storage_poll(void);
 
 #ifdef __cplusplus
 }

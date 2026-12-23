@@ -1,4 +1,5 @@
 #include "arch/irq.h"
+#include "arch/irq.h"
 #include "drivers/usb/usb.h"
 #include "kernel/swanos.h"
 #include "mm/heap.h"
@@ -260,6 +261,11 @@ static int uhci_control_xfer(usb_hc_t *hc, usb_device_t *dev,
 
 static int uhci_configure_ep(usb_hc_t *hc, usb_device_t *dev, usb_endpoint_t *ep) {
     (void)dev;
+    if (ep->type == USB_EP_TYPE_BULK) {
+        ep->toggle = 0U;
+        ep->hc_priv = NULL;
+        return 1;
+    }
     uhci_ctrl_t *uc = (uhci_ctrl_t *)hc->priv;
     uhci_intr_ep_t *ie = NULL;
     uint32_t idx = 0U;
@@ -293,6 +299,10 @@ static int uhci_configure_ep(usb_hc_t *hc, usb_device_t *dev, usb_endpoint_t *ep
 
 static void uhci_free_ep(usb_hc_t *hc, usb_device_t *dev, usb_endpoint_t *ep) {
     (void)dev;
+    if (ep->type == USB_EP_TYPE_BULK) {
+        ep->hc_priv = NULL;
+        return;
+    }
     uhci_ctrl_t *uc = (uhci_ctrl_t *)hc->priv;
     uhci_intr_ep_t *ie = (uhci_intr_ep_t *)ep->hc_priv;
     if (!uc || !ie || !ie->used) {
@@ -358,6 +368,167 @@ static int uhci_poll_intr_in(usb_hc_t *hc, usb_device_t *dev,
     return 1;
 }
 
+static int uhci_bulk_xfer(usb_hc_t *hc, usb_device_t *dev,
+                          usb_endpoint_t *ep, void *data, uint32_t len,
+                          uint32_t *actual_len, uint32_t timeout_ms) {
+    uhci_ctrl_t *uc = (uhci_ctrl_t *)hc->priv;
+    if (actual_len) {
+        *actual_len = 0U;
+    }
+    if (!uc || !ep || (len > 0U && !data)) {
+        return USB_BULK_ERR;
+    }
+
+    int is_in = (ep->addr & 0x80U) != 0U;
+    uint8_t ep_num = (uint8_t)(ep->addr & 0x0FU);
+    uint8_t pid = is_in ? UHCI_PID_IN : UHCI_PID_OUT;
+    uint16_t mps = (ep->max_packet >= 8U) ? ep->max_packet : 64U;
+    uint32_t ls_bit = (dev->speed == USB_SPEED_LOW) ? UHCI_TD_LS : 0U;
+    uint32_t base_st = UHCI_TD_ACTIVE | UHCI_TD_CERR(3) | ls_bit | (is_in ? UHCI_TD_SPD : 0U);
+    uint32_t per_wait = (timeout_ms > 0U) ? timeout_ms : 5000U;
+
+    uhci_qh_t *bqh = &uc->qh_pool[30];
+    uint32_t bqh_phys = (uint32_t)(uc->qh_pool_phys + 30ULL * sizeof(uhci_qh_t));
+    uhci_td_t *btds = &uc->td_pool[80]; /* Slots 80..143 reserved for bulk */
+    uint32_t btds_phys = (uint32_t)(uc->td_pool_phys + 80ULL * sizeof(uhci_td_t));
+    uint32_t buf_phys = (uint32_t)uc->bounce_phys;
+
+    uint8_t *ptr = (uint8_t *)data;
+    uint32_t rem = len;
+    uint32_t total = 0U;
+
+    do {
+        uint32_t batch_cap = (SWANOS_PAGE_SIZE / mps) * mps;
+        if (batch_cap == 0U || batch_cap > SWANOS_PAGE_SIZE) batch_cap = SWANOS_PAGE_SIZE;
+        uint32_t max_tds = 64U;
+        if (batch_cap > max_tds * mps) batch_cap = max_tds * mps;
+        uint32_t chunk = (rem > batch_cap) ? batch_cap : rem;
+
+        if (!is_in && chunk > 0U) {
+            memcpy(uc->bounce, ptr, chunk);
+        }
+
+        uint32_t td_count = 0U;
+        uint32_t td_exp[64];
+        uint32_t off = 0U;
+        uint8_t tog = ep->toggle;
+        if (chunk == 0U) {
+            btds[0].link   = UHCI_LP_TERM;
+            btds[0].status = base_st;
+            btds[0].token  = uhci_make_token(pid, dev->address, ep_num, tog, 0U);
+            btds[0].buf    = 0U;
+            td_exp[0] = 0U;
+            td_count = 1U;
+            tog ^= 1U;
+        } else {
+            while (off < chunk && td_count < max_tds) {
+                uint16_t pkt = (uint16_t)((chunk - off > mps) ? mps : (chunk - off));
+                btds[td_count].status = base_st;
+                btds[td_count].token  = uhci_make_token(pid, dev->address, ep_num, tog, pkt);
+                btds[td_count].buf    = buf_phys + off;
+                td_exp[td_count] = pkt;
+                off += pkt;
+                tog ^= 1U;
+                ++td_count;
+            }
+            for (uint32_t i = 0; i < td_count; ++i) {
+                btds[i].link = (i + 1U < td_count)
+                    ? ((btds_phys + (i + 1U) * sizeof(uhci_td_t)) | UHCI_LP_DEPTH)
+                    : UHCI_LP_TERM;
+            }
+        }
+
+        bqh->head_link = UHCI_LP_TERM;
+        bqh->elem_link = btds_phys;
+        __asm__ volatile("" ::: "memory");
+        uc->ctrl_qh->head_link = bqh_phys | UHCI_LP_QH;
+
+        int done = 0;
+        int use_pit = (pit_get_hz() != 0U);
+        uint64_t deadline = use_pit ? (pit_get_uptime_ms() + (uint64_t)per_wait) : 0ULL;
+        for (uint32_t t = 0; t < 20000000U; ++t) {
+            uint32_t last_st = *(volatile uint32_t *)&btds[td_count - 1U].status;
+            if ((last_st & UHCI_TD_ACTIVE) == 0U) {
+                done = 1;
+                break;
+            }
+            for (uint32_t i = 0; i < td_count; ++i) {
+                uint32_t st = *(volatile uint32_t *)&btds[i].status;
+                if ((st & UHCI_TD_ACTIVE) == 0U) {
+                    if ((st & UHCI_TD_ERR_MASK) != 0U) {
+                        done = 1;
+                        break;
+                    }
+                    uint32_t act = st & 0x7FFU;
+                    uint32_t got_p = (act == 0x7FFU) ? 0U : (act + 1U);
+                    if (is_in && got_p < td_exp[i]) {
+                        done = 1; /* Short packet stopped QH */
+                        break;
+                    }
+                }
+            }
+            if (done) {
+                break;
+            }
+            if (use_pit && (t & 0xFFU) == 0xFFU && pit_get_uptime_ms() >= deadline) {
+                break;
+            }
+            __asm__ volatile("pause");
+        }
+
+        uc->ctrl_qh->head_link = UHCI_LP_TERM;
+        bqh->elem_link = UHCI_LP_TERM;
+
+        if (!done) {
+            if (actual_len) *actual_len = total;
+            return USB_BULK_ERR;
+        }
+
+        uint32_t batch_got = 0U;
+        int short_pkt = 0;
+        for (uint32_t i = 0; i < td_count; ++i) {
+            uint32_t st = btds[i].status;
+            if ((st & UHCI_TD_ACTIVE) != 0U) {
+                break;
+            }
+            if ((st & UHCI_TD_STALLED) != 0U) {
+                if (actual_len) *actual_len = total + batch_got;
+                return USB_BULK_STALL;
+            }
+            if ((st & UHCI_TD_ERR_MASK) != 0U) {
+                if (actual_len) *actual_len = total + batch_got;
+                return USB_BULK_ERR;
+            }
+            uint32_t act = st & 0x7FFU;
+            uint32_t got_p = (act == 0x7FFU) ? 0U : (act + 1U);
+            if (got_p > td_exp[i]) got_p = td_exp[i];
+            batch_got += got_p;
+            ep->toggle ^= 1U;
+            if (got_p < td_exp[i]) {
+                short_pkt = 1;
+                break;
+            }
+        }
+
+        if (is_in && batch_got > 0U) {
+            memcpy(ptr, uc->bounce, batch_got);
+        }
+        total += batch_got;
+        if (chunk > 0U) {
+            ptr += batch_got;
+            rem -= chunk;
+        }
+        if (short_pkt) {
+            break;
+        }
+    } while (rem > 0U);
+
+    if (actual_len) {
+        *actual_len = total;
+    }
+    return USB_BULK_OK;
+}
+
 static const usb_hc_ops_t g_uhci_ops = {
     .reset_port        = uhci_reset_port,
     .port_connected    = uhci_port_connected,
@@ -369,8 +540,10 @@ static const usb_hc_ops_t g_uhci_ops = {
     .update_ep0_mps    = NULL,
     .configure_ep      = uhci_configure_ep,
     .free_ep           = uhci_free_ep,
+    .reset_ep          = NULL,
     .configure_hub     = NULL,
     .control_xfer      = uhci_control_xfer,
+    .bulk_xfer         = uhci_bulk_xfer,
     .start_intr_in     = uhci_start_intr_in,
     .poll_intr_in      = uhci_poll_intr_in,
     .poll_events       = NULL,

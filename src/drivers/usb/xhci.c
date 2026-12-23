@@ -1,3 +1,4 @@
+#include "arch/irq.h"
 #include "drivers/usb/usb.h"
 #include "kernel/swanos.h"
 #include "mm/heap.h"
@@ -61,6 +62,8 @@ void *memcpy(void *dst, const void *src, size_t count);
 #define TRB_CMD_ADDRESS_DEV  11U
 #define TRB_CMD_CONFIG_EP    12U
 #define TRB_CMD_EVAL_CTX     13U
+#define TRB_CMD_RESET_EP     14U
+#define TRB_CMD_SET_TR_DEQ   16U
 #define TRB_EVT_TRANSFER     32U
 #define TRB_EVT_CMD_COMP     33U
 
@@ -76,6 +79,7 @@ void *memcpy(void *dst, const void *src, size_t count);
 
 /* Completion codes */
 #define TRB_CC_SUCCESS       1U
+#define TRB_CC_STALL         6U
 #define TRB_CC_SHORT_PKT     13U
 
 /* xHCI speeds */
@@ -151,6 +155,8 @@ typedef struct {
 
     uint64_t          bounce_phys;
     uint8_t          *bounce;
+    uint64_t          bulk_bounce_phys;
+    uint8_t          *bulk_bounce;
 
     volatile uint8_t  cmd_done;
     volatile uint8_t  cmd_cc;
@@ -577,14 +583,25 @@ static int xhci_configure_ep(usb_hc_t *hc, usb_device_t *dev, usb_endpoint_t *ep
     memcpy(slot, dev_slot, xc->ctx_size);
     slot[0] = (slot[0] & ~(0x1FU << 27)) | ((uint32_t)sl->max_dci << 27);
 
-    uint32_t ep_type = dir_in ? 7U : 3U; /* Interrupt IN = 7, OUT = 3 */
-    uint8_t iv = xhci_interval_to_enc(dev->speed, ep->interval);
-    epc[0] = (uint32_t)iv << 16;
-    epc[1] = (3U << 1) | (ep_type << 3) | ((uint32_t)ep->max_packet << 16);
-    uint64_t trdp = xep->ring_phys | xep->ccs;
-    epc[2] = (uint32_t)(trdp & 0xFFFFFFFFULL);
-    epc[3] = (uint32_t)(trdp >> 32);
-    epc[4] = (uint32_t)ep->max_packet | ((uint32_t)ep->max_packet << 16);
+    uint32_t ep_type;
+    if (ep->type == USB_EP_TYPE_BULK) {
+        ep_type = dir_in ? 6U : 2U; /* Bulk IN = 6, Bulk OUT = 2 */
+        epc[0] = 0U;
+        epc[1] = (3U << 1) | (ep_type << 3) | ((uint32_t)ep->max_packet << 16);
+        uint64_t trdp = xep->ring_phys | xep->ccs;
+        epc[2] = (uint32_t)(trdp & 0xFFFFFFFFULL);
+        epc[3] = (uint32_t)(trdp >> 32);
+        epc[4] = (uint32_t)ep->max_packet;
+    } else {
+        ep_type = dir_in ? 7U : 3U; /* Interrupt IN = 7, OUT = 3 */
+        uint8_t iv = xhci_interval_to_enc(dev->speed, ep->interval);
+        epc[0] = (uint32_t)iv << 16;
+        epc[1] = (3U << 1) | (ep_type << 3) | ((uint32_t)ep->max_packet << 16);
+        uint64_t trdp = xep->ring_phys | xep->ccs;
+        epc[2] = (uint32_t)(trdp & 0xFFFFFFFFULL);
+        epc[3] = (uint32_t)(trdp >> 32);
+        epc[4] = (uint32_t)ep->max_packet | ((uint32_t)ep->max_packet << 16);
+    }
 
     if (!xhci_send_cmd(hc, sl->in_ctx_phys, 0U,
                        TRB_TYPE(TRB_CMD_CONFIG_EP) | ((uint32_t)sl->slot_id << 24),
@@ -594,6 +611,108 @@ static int xhci_configure_ep(usb_hc_t *hc, usb_device_t *dev, usb_endpoint_t *ep
 
     ep->hc_priv = xep;
     return 1;
+}
+
+static int xhci_reset_ep(usb_hc_t *hc, usb_device_t *dev, usb_endpoint_t *ep) {
+    xhci_slot_t *sl = (xhci_slot_t *)dev->hc_priv;
+    xhci_ep_t   *xep = (xhci_ep_t *)ep->hc_priv;
+    if (!sl || !xep) {
+        return 0;
+    }
+    uint32_t ep_field = (uint32_t)xep->dci << 16;
+    uint32_t slot_field = (uint32_t)sl->slot_id << 24;
+    if (!xhci_send_cmd(hc, 0ULL, 0U,
+                       TRB_TYPE(TRB_CMD_RESET_EP) | ep_field | slot_field,
+                       NULL)) {
+        return 0;
+    }
+    uint64_t deq = (xep->ring_phys + (uint64_t)xep->enq * sizeof(xhci_trb_t)) | xep->ccs;
+    return xhci_send_cmd(hc, deq, 0U,
+                         TRB_TYPE(TRB_CMD_SET_TR_DEQ) | ep_field | slot_field,
+                         NULL);
+}
+
+static int xhci_bulk_xfer(usb_hc_t *hc, usb_device_t *dev,
+                          usb_endpoint_t *ep, void *data, uint32_t len,
+                          uint32_t *actual_len, uint32_t timeout_ms) {
+    xhci_ctrl_t *xc = (xhci_ctrl_t *)hc->priv;
+    xhci_slot_t *sl = (xhci_slot_t *)dev->hc_priv;
+    xhci_ep_t   *xep = (xhci_ep_t *)ep->hc_priv;
+    if (actual_len) {
+        *actual_len = 0U;
+    }
+    if (!xc || !sl || !xep || !xc->bulk_bounce || (len > 0U && !data)) {
+        return USB_BULK_ERR;
+    }
+
+    int is_in = (ep->addr & 0x80U) != 0U;
+    uint8_t *ptr = (uint8_t *)data;
+    uint32_t rem = len;
+    uint32_t total = 0U;
+    uint32_t per_wait = (timeout_ms > 0U) ? timeout_ms : 5000U;
+
+    do {
+        uint32_t chunk = (rem > SWANOS_PAGE_SIZE) ? SWANOS_PAGE_SIZE : rem;
+        if (!is_in && chunk > 0U) {
+            memcpy(xc->bulk_bounce, ptr, chunk);
+        }
+
+        xep->done = 0U;
+        xep->cc = 0U;
+        xep->residual = 0U;
+        xep->req_len = (uint16_t)chunk;
+
+        uint32_t flags = TRB_TYPE(TRB_NORMAL) | TRB_IOC | (is_in ? TRB_ISP : 0U);
+        xhci_ring_enqueue(xep->ring, xep->ring_phys, &xep->enq, &xep->ccs,
+                          (chunk > 0U) ? xc->bulk_bounce_phys : 0ULL, chunk, flags);
+        xhci_ring_db(xc, sl->slot_id, xep->dci);
+
+        int completed = 0;
+        int use_pit = (pit_get_hz() != 0U);
+        uint64_t deadline = use_pit ? (pit_get_uptime_ms() + (uint64_t)per_wait) : 0ULL;
+        for (uint32_t t = 0; t < 20000000U; ++t) {
+            xhci_poll_events(hc);
+            if (xep->done) {
+                completed = 1;
+                break;
+            }
+            if (use_pit && (t & 0xFFU) == 0xFFU && pit_get_uptime_ms() >= deadline) {
+                break;
+            }
+            __asm__ volatile("pause");
+        }
+        if (!completed) {
+            if (actual_len) *actual_len = total;
+            return USB_BULK_ERR;
+        }
+
+        if (xep->cc == TRB_CC_STALL) {
+            if (actual_len) *actual_len = total;
+            return USB_BULK_STALL;
+        }
+        if (xep->cc != TRB_CC_SUCCESS && xep->cc != TRB_CC_SHORT_PKT) {
+            if (actual_len) *actual_len = total;
+            return USB_BULK_ERR;
+        }
+
+        uint32_t got = (xep->residual <= chunk) ? (chunk - xep->residual) : 0U;
+        if (is_in && got > 0U) {
+            memcpy(ptr, xc->bulk_bounce, got);
+        }
+        total += got;
+        if (chunk > 0U) {
+            ptr += got;
+            rem -= chunk;
+        }
+        if (got < chunk) {
+            break; /* Short packet terminates bulk transfer */
+        }
+    } while (rem > 0U);
+
+    if (actual_len) {
+        *actual_len = total;
+    }
+    return USB_BULK_OK;
 }
 
 static int xhci_control_xfer(usb_hc_t *hc, usb_device_t *dev,
@@ -733,8 +852,11 @@ static const usb_hc_ops_t g_xhci_ops = {
     .set_address       = xhci_set_address,
     .update_ep0_mps    = xhci_update_ep0_mps,
     .configure_ep      = xhci_configure_ep,
+    .free_ep           = NULL,
+    .reset_ep          = xhci_reset_ep,
     .configure_hub     = xhci_configure_hub,
     .control_xfer      = xhci_control_xfer,
+    .bulk_xfer         = xhci_bulk_xfer,
     .start_intr_in     = xhci_start_intr_in,
     .poll_intr_in      = xhci_poll_intr_in,
     .poll_events       = xhci_poll_events,
@@ -809,16 +931,18 @@ static int xhci_init_one(const pci_device_t *pci) {
     xc->cmd_phys    = usb_dma_alloc_page(req32);
     xc->evt_phys    = usb_dma_alloc_page(req32);
     xc->erst_phys   = usb_dma_alloc_page(req32);
-    xc->bounce_phys = usb_dma_alloc_page(req32);
+    xc->bounce_phys      = usb_dma_alloc_page(req32);
+    xc->bulk_bounce_phys = usb_dma_alloc_page(1);
     if (!xc->dcbaa_phys || !xc->cmd_phys || !xc->evt_phys ||
-        !xc->erst_phys || !xc->bounce_phys) {
+        !xc->erst_phys || !xc->bounce_phys || !xc->bulk_bounce_phys) {
         goto fail;
     }
 
-    xc->dcbaa    = (uint64_t *)(uintptr_t)xc->dcbaa_phys;
-    xc->cmd_ring = (xhci_trb_t *)(uintptr_t)xc->cmd_phys;
-    xc->evt_ring = (xhci_trb_t *)(uintptr_t)xc->evt_phys;
-    xc->bounce   = (uint8_t *)(uintptr_t)xc->bounce_phys;
+    xc->dcbaa       = (uint64_t *)(uintptr_t)xc->dcbaa_phys;
+    xc->cmd_ring    = (xhci_trb_t *)(uintptr_t)xc->cmd_phys;
+    xc->evt_ring    = (xhci_trb_t *)(uintptr_t)xc->evt_phys;
+    xc->bounce      = (uint8_t *)(uintptr_t)xc->bounce_phys;
+    xc->bulk_bounce = (uint8_t *)(uintptr_t)xc->bulk_bounce_phys;
     xc->cmd_enq  = 0U;
     xc->cmd_ccs  = 1U;
     xc->evt_deq  = 0U;
@@ -888,6 +1012,7 @@ fail:
         usb_dma_free_page(xc->scratch_pages[i]);
     }
     usb_dma_free_page(xc->scratch_arr_phys);
+    usb_dma_free_page(xc->bulk_bounce_phys);
     usb_dma_free_page(xc->bounce_phys);
     usb_dma_free_page(xc->erst_phys);
     usb_dma_free_page(xc->evt_phys);

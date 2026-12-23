@@ -1,6 +1,7 @@
 #include "arch/irq.h"
 #include "drivers/usb/usb.h"
 #include "drivers/usb/usb_hid.h"
+#include "drivers/usb/usb_msc.h"
 #include "kernel/swanos.h"
 #include "mm/heap.h"
 
@@ -146,6 +147,33 @@ int usb_control_xfer(usb_device_t *dev, uint8_t bmRequestType, uint8_t bRequest,
     setup.wIndex = wIndex;
     setup.wLength = len;
     return dev->hc->ops->control_xfer(dev->hc, dev, &setup, data, len);
+}
+
+int usb_bulk_xfer(usb_device_t *dev, usb_endpoint_t *ep, void *data, uint32_t len,
+                  uint32_t *actual_len, uint32_t timeout_ms) {
+    if (actual_len) {
+        *actual_len = 0U;
+    }
+    if (!dev || !ep || !dev->hc || !dev->hc->ops || !dev->hc->ops->bulk_xfer) {
+        return USB_BULK_ERR;
+    }
+    return dev->hc->ops->bulk_xfer(dev->hc, dev, ep, data, len, actual_len,
+                                   (timeout_ms > 0U) ? timeout_ms : 5000U);
+}
+
+int usb_clear_halt(usb_device_t *dev, usb_endpoint_t *ep) {
+    if (!dev || !ep) {
+        return 0;
+    }
+    int ok = usb_control_xfer(dev,
+                              USB_RT_DIR_OUT | USB_RT_TYPE_STD | USB_RT_RECIP_EP,
+                              USB_REQ_CLEAR_FEATURE, 0U /* ENDPOINT_HALT */,
+                              ep->addr, NULL, 0U);
+    ep->toggle = 0U;
+    if (dev->hc && dev->hc->ops && dev->hc->ops->reset_ep) {
+        (void)dev->hc->ops->reset_ep(dev->hc, dev, ep);
+    }
+    return ok;
 }
 
 int usb_get_descriptor(usb_device_t *dev, uint8_t desc_type, uint8_t desc_idx,
@@ -411,6 +439,7 @@ static void detach_device(usb_device_t *dev) {
     }
 
     usb_hid_detach_device(dev);
+    usb_msc_detach_device(dev);
 
     if (dev->hc && dev->hc->ops && dev->hc->ops->free_device) {
         dev->hc->ops->free_device(dev->hc, dev);
@@ -439,7 +468,11 @@ static void parse_and_attach_interfaces(usb_device_t *dev, const uint8_t *cfg, u
     uint16_t off = 0U;
     const usb_iface_desc_t *cur_iface = NULL;
     usb_ep_desc_t ep_in = {0};
+    usb_ep_desc_t ep_bulk_in = {0};
+    usb_ep_desc_t ep_bulk_out = {0};
     int has_intr_in = 0;
+    int has_bulk_in = 0;
+    int has_bulk_out = 0;
     uint16_t hid_report_len = 0U;
     int hub_found = 0;
 
@@ -451,12 +484,21 @@ static void parse_and_attach_interfaces(usb_device_t *dev, const uint8_t *cfg, u
         }
 
         if (dtype == USB_DESC_INTERFACE && dlen >= sizeof(usb_iface_desc_t)) {
-            /* Flush previous HID interface before moving on */
-            if (cur_iface && cur_iface->bInterfaceClass == USB_CLASS_HID && has_intr_in) {
-                (void)usb_hid_attach(dev, cur_iface, &ep_in, hid_report_len);
+            /* Flush previous interface before moving on */
+            if (cur_iface) {
+                if (cur_iface->bInterfaceClass == USB_CLASS_HID && has_intr_in) {
+                    (void)usb_hid_attach(dev, cur_iface, &ep_in, hid_report_len);
+                } else if (cur_iface->bInterfaceClass == USB_CLASS_MSC &&
+                           cur_iface->bInterfaceSubClass == USB_MSC_SUBCLASS_SCSI &&
+                           cur_iface->bInterfaceProtocol == USB_MSC_PROTO_BOT &&
+                           has_bulk_in && has_bulk_out) {
+                    (void)usb_msc_attach(dev, cur_iface, &ep_bulk_in, &ep_bulk_out);
+                }
             }
             cur_iface = (const usb_iface_desc_t *)(cfg + off);
             has_intr_in = 0;
+            has_bulk_in = 0;
+            has_bulk_out = 0;
             hid_report_len = 0U;
             if (cur_iface->bInterfaceClass == USB_CLASS_HUB && !hub_found) {
                 hub_found = 1;
@@ -474,18 +516,34 @@ static void parse_and_attach_interfaces(usb_device_t *dev, const uint8_t *cfg, u
             }
         } else if (dtype == USB_DESC_ENDPOINT && dlen >= sizeof(usb_ep_desc_t) && cur_iface) {
             const usb_ep_desc_t *ep = (const usb_ep_desc_t *)(cfg + off);
-            if ((ep->bmAttributes & 0x03U) == USB_EP_TYPE_INTR &&
+            uint8_t xtype = (uint8_t)(ep->bmAttributes & 0x03U);
+            if (xtype == USB_EP_TYPE_INTR &&
                 (ep->bEndpointAddress & 0x80U) != 0U && !has_intr_in) {
                 ep_in = *ep;
                 has_intr_in = 1;
+            } else if (xtype == USB_EP_TYPE_BULK) {
+                if ((ep->bEndpointAddress & 0x80U) != 0U && !has_bulk_in) {
+                    ep_bulk_in = *ep;
+                    has_bulk_in = 1;
+                } else if ((ep->bEndpointAddress & 0x80U) == 0U && !has_bulk_out) {
+                    ep_bulk_out = *ep;
+                    has_bulk_out = 1;
+                }
             }
         }
 
         off = (uint16_t)(off + dlen);
     }
 
-    if (cur_iface && cur_iface->bInterfaceClass == USB_CLASS_HID && has_intr_in) {
-        (void)usb_hid_attach(dev, cur_iface, &ep_in, hid_report_len);
+    if (cur_iface) {
+        if (cur_iface->bInterfaceClass == USB_CLASS_HID && has_intr_in) {
+            (void)usb_hid_attach(dev, cur_iface, &ep_in, hid_report_len);
+        } else if (cur_iface->bInterfaceClass == USB_CLASS_MSC &&
+                   cur_iface->bInterfaceSubClass == USB_MSC_SUBCLASS_SCSI &&
+                   cur_iface->bInterfaceProtocol == USB_MSC_PROTO_BOT &&
+                   has_bulk_in && has_bulk_out) {
+            (void)usb_msc_attach(dev, cur_iface, &ep_bulk_in, &ep_bulk_out);
+        }
     }
 
     if (hub_found) {
@@ -703,6 +761,7 @@ int usb_init(uint32_t screen_w, uint32_t screen_h) {
     g_usb_ready = 0;
 
     usb_hid_init(screen_w, screen_h);
+    usb_msc_init();
 
     /* Probe in spec order: xHCI -> EHCI -> OHCI -> UHCI */
     (void)xhci_probe_all();
@@ -781,4 +840,5 @@ void usb_get_stats(usb_stats_t *out) {
         }
     }
     usb_hid_get_stats(&out->keyboards, &out->mice, &out->tablets);
+    out->msc_count = usb_msc_get_drive_count();
 }

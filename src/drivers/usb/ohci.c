@@ -1,3 +1,4 @@
+#include "arch/irq.h"
 #include "drivers/usb/usb.h"
 #include "kernel/swanos.h"
 #include "mm/heap.h"
@@ -15,6 +16,7 @@ void *memcpy(void *dst, const void *src, size_t count);
 #define OHCI_HCCA             0x18U
 #define OHCI_CTRL_HEAD_ED     0x20U
 #define OHCI_BULK_HEAD_ED     0x28U
+#define OHCI_BULK_CUR_ED      0x2CU
 #define OHCI_FM_INTERVAL      0x34U
 #define OHCI_PERIODIC_START   0x40U
 #define OHCI_RH_DESC_A        0x48U
@@ -24,12 +26,14 @@ void *memcpy(void *dst, const void *src, size_t count);
 /* HcControl bits */
 #define OHCI_CTRL_PLE         (1U << 2)
 #define OHCI_CTRL_CLE         (1U << 4)
+#define OHCI_CTRL_BLE         (1U << 5)
 #define OHCI_CTRL_HCFS_OPER   (2U << 6)
 #define OHCI_CTRL_IR          (1U << 8)
 
 /* HcCommandStatus bits */
 #define OHCI_CS_HCR           (1U << 0)
 #define OHCI_CS_CLF           (1U << 1)
+#define OHCI_CS_BLF           (1U << 2)
 #define OHCI_CS_OCR           (1U << 3)
 
 /* HcRhPortStatus bits */
@@ -251,6 +255,11 @@ static int ohci_control_xfer(usb_hc_t *hc, usb_device_t *dev,
 }
 
 static int ohci_configure_ep(usb_hc_t *hc, usb_device_t *dev, usb_endpoint_t *ep) {
+    if (ep->type == USB_EP_TYPE_BULK) {
+        ep->toggle = 0U;
+        ep->hc_priv = NULL;
+        return 1;
+    }
     ohci_ctrl_t *oc = (ohci_ctrl_t *)hc->priv;
     ohci_intr_ep_t *ie = NULL;
     uint32_t idx = 0U;
@@ -295,6 +304,10 @@ static int ohci_configure_ep(usb_hc_t *hc, usb_device_t *dev, usb_endpoint_t *ep
 
 static void ohci_free_ep(usb_hc_t *hc, usb_device_t *dev, usb_endpoint_t *ep) {
     (void)dev;
+    if (ep->type == USB_EP_TYPE_BULK) {
+        ep->hc_priv = NULL;
+        return;
+    }
     ohci_ctrl_t *oc = (ohci_ctrl_t *)hc->priv;
     ohci_intr_ep_t *ie = (ohci_intr_ep_t *)ep->hc_priv;
     if (!oc || !ie || !ie->used) {
@@ -374,6 +387,126 @@ static int ohci_poll_intr_in(usb_hc_t *hc, usb_device_t *dev,
     return 1;
 }
 
+static int ohci_bulk_xfer(usb_hc_t *hc, usb_device_t *dev,
+                          usb_endpoint_t *ep, void *data, uint32_t len,
+                          uint32_t *actual_len, uint32_t timeout_ms) {
+    ohci_ctrl_t *oc = (ohci_ctrl_t *)hc->priv;
+    if (actual_len) {
+        *actual_len = 0U;
+    }
+    if (!oc || !ep || (len > 0U && !data)) {
+        return USB_BULK_ERR;
+    }
+
+    int is_in = (ep->addr & 0x80U) != 0U;
+    uint32_t ep_num = (uint32_t)(ep->addr & 0x0FU);
+    uint32_t speed_bit = (dev->speed == USB_SPEED_LOW) ? (1U << 13) : 0U;
+    uint8_t *ptr = (uint8_t *)data;
+    uint32_t rem = len;
+    uint32_t total = 0U;
+    uint32_t per_wait = (timeout_ms > 0U) ? timeout_ms : 5000U;
+
+    ohci_ed_t *ed = &oc->ed_pool[30];
+    uint32_t ed_phys = (uint32_t)(oc->ed_pool_phys + 30ULL * sizeof(ohci_ed_t));
+    ohci_td_t *td = &oc->td_pool[40];
+    uint32_t td_phys = (uint32_t)(oc->td_pool_phys + 40ULL * sizeof(ohci_td_t));
+    ohci_td_t *dummy = &oc->td_pool[41];
+    uint32_t dummy_phys = td_phys + sizeof(ohci_td_t);
+    uint32_t buf_phys = (uint32_t)oc->bounce_phys;
+
+    do {
+        /* Cap each OHCI bulk TD to 512 bytes (8 FS packets) so QEMU pci-ohci
+         * and real OHCI controllers complete it cleanly within frame limits. */
+        uint32_t max_chunk = (ep->max_packet >= 64U) ? 512U : (uint32_t)ep->max_packet;
+        uint32_t chunk = (rem > max_chunk) ? max_chunk : rem;
+        if (!is_in && chunk > 0U) {
+            memcpy(oc->bounce, ptr, chunk);
+        }
+
+        memset(td, 0, sizeof(*td));
+        memset(dummy, 0, sizeof(*dummy));
+        td->flags = OHCI_TD_ROUNDING |
+                    (is_in ? OHCI_TD_PID_IN : OHCI_TD_PID_OUT) |
+                    OHCI_TD_NO_INT | OHCI_TD_CC_NOT_ACC;
+        td->cur_buf = (chunk > 0U) ? buf_phys : 0U;
+        td->buf_end = (chunk > 0U) ? (buf_phys + chunk - 1U) : 0U;
+        td->next_td = dummy_phys;
+
+        uint32_t dir_bits = is_in ? (2U << 11) : (1U << 11);
+        ed->flags   = (uint32_t)dev->address | (ep_num << 7) | dir_bits |
+                      speed_bit | ((uint32_t)ep->max_packet << 16);
+        ed->tail_td = dummy_phys;
+        ed->head_td = td_phys | (ep->toggle ? 2U : 0U);
+        ed->next_ed = 0U;
+
+        __asm__ volatile("mfence" ::: "memory");
+        ohci_w32(oc->mmio, OHCI_BULK_CUR_ED, 0U);
+        ohci_w32(oc->mmio, OHCI_BULK_HEAD_ED, ed_phys);
+        ohci_w32(oc->mmio, OHCI_CMD_STATUS, OHCI_CS_BLF);
+
+        int done = 0;
+        uint32_t head = 0U;
+        int use_pit = (pit_get_hz() != 0U);
+        uint64_t deadline = use_pit ? (pit_get_uptime_ms() + (uint64_t)per_wait) : 0ULL;
+        for (uint32_t t = 0; ; ++t) {
+            head = *(volatile uint32_t *)&ed->head_td;
+            if ((head & 1U) != 0U || (head & ~0xFU) == dummy_phys) {
+                done = 1;
+                break;
+            }
+            if (use_pit) {
+                if ((t & 0xFFU) == 0xFFU && pit_get_uptime_ms() >= deadline) {
+                    break;
+                }
+            } else if (t >= 20000000U) {
+                break;
+            }
+            __asm__ volatile("pause");
+        }
+
+        ohci_w32(oc->mmio, OHCI_BULK_HEAD_ED, 0U);
+        ohci_w32(oc->mmio, OHCI_BULK_CUR_ED, 0U);
+
+        if (!done) {
+            if (actual_len) *actual_len = total;
+            return USB_BULK_ERR;
+        }
+
+        ep->toggle = (uint8_t)((head >> 1) & 1U);
+        uint32_t cc = OHCI_TD_CC_GET(*(volatile uint32_t *)&td->flags);
+        if (cc == 4U) { /* STALL */
+            if (actual_len) *actual_len = total;
+            return USB_BULK_STALL;
+        }
+        if ((head & 1U) != 0U || (cc != 0U && cc != 9U)) { /* 0=OK, 9=DATAUNDERRUN */
+            if (actual_len) *actual_len = total;
+            return USB_BULK_ERR;
+        }
+
+        uint32_t got = chunk;
+        if (chunk > 0U && td->cur_buf != 0U && td->buf_end >= td->cur_buf) {
+            uint32_t left = td->buf_end - td->cur_buf + 1U;
+            got = (left <= chunk) ? (chunk - left) : 0U;
+        }
+        if (is_in && got > 0U) {
+            memcpy(ptr, oc->bounce, got);
+        }
+        total += got;
+        if (chunk > 0U) {
+            ptr += got;
+            rem -= chunk;
+        }
+        if (got < chunk) {
+            break;
+        }
+    } while (rem > 0U);
+
+    if (actual_len) {
+        *actual_len = total;
+    }
+    return USB_BULK_OK;
+}
+
 static const usb_hc_ops_t g_ohci_ops = {
     .reset_port        = ohci_reset_port,
     .port_connected    = ohci_port_connected,
@@ -385,8 +518,10 @@ static const usb_hc_ops_t g_ohci_ops = {
     .update_ep0_mps    = NULL,
     .configure_ep      = ohci_configure_ep,
     .free_ep           = ohci_free_ep,
+    .reset_ep          = NULL,
     .configure_hub     = NULL,
     .control_xfer      = ohci_control_xfer,
+    .bulk_xfer         = ohci_bulk_xfer,
     .start_intr_in     = ohci_start_intr_in,
     .poll_intr_in      = ohci_poll_intr_in,
     .poll_events       = NULL,
@@ -456,7 +591,7 @@ static int ohci_init_one(const pci_device_t *pci) {
     ohci_w32(mmio, OHCI_HCCA, (uint32_t)oc->hcca_phys);
     ohci_w32(mmio, OHCI_CTRL_HEAD_ED, 0U);
     ohci_w32(mmio, OHCI_BULK_HEAD_ED, 0U);
-    ohci_w32(mmio, OHCI_CONTROL, OHCI_CTRL_HCFS_OPER | OHCI_CTRL_CLE | OHCI_CTRL_PLE);
+    ohci_w32(mmio, OHCI_CONTROL, OHCI_CTRL_HCFS_OPER | OHCI_CTRL_CLE | OHCI_CTRL_BLE | OHCI_CTRL_PLE);
 
     uint32_t num_ports = ohci_r32(mmio, OHCI_RH_DESC_A) & 0xFFU;
     if (num_ports == 0U) num_ports = 2U;

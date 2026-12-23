@@ -428,6 +428,7 @@ extern "C" void kernel_c_init(void) {
 extern "C" void kernel_c_poll(void) {
     ac97_poll();
     usb_poll();
+    storage_poll();
     i2c_hid_poll();
     input_poll();
 

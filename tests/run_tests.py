@@ -541,7 +541,7 @@ def parse_and_verify_boot_log(log: str, expected_version: str) -> BootMetrics:
         ("irq_init", r"irq: PIC remapped \(0x20-0x2F\), PIT Ch0 100 Hz, sti OK"),
         ("irq_ok", r"irq: ticks=(0x[0-9A-Fa-f]+) self-test OK"),
         ("audio", r"audio: AC97 (ready \(48000 Hz 16-bit stereo\)|not found)"),
-        ("storage", r"storage: blk=(\d+) ahci=(\d+)"),
+        ("storage", r"storage: blk=(\d+) ahci=(\d+) nvme=(\d+) ide=(\d+) usb=(\d+)"),
         ("vfs", r"vfs: C=(\S+) B=(\S+) R=ramfs V=devfs"),
         ("fs_ok", r"fs: self-test OK"),
         ("gui", r"gui: desktop ready"),
@@ -686,6 +686,7 @@ class QemuSession:
         enable_monitor: bool = False,
         enable_audio_wav: bool = False,
         extra_args: Optional[list[str]] = None,
+        machine: str = "q35",
     ) -> None:
         self.drive_path = drive_path
         self.is_iso = is_iso
@@ -695,6 +696,7 @@ class QemuSession:
         self.enable_monitor = enable_monitor
         self.enable_audio_wav = enable_audio_wav
         self.extra_args = extra_args or []
+        self.machine = machine
 
         self.tmp_dir: Optional[Path] = None
         self.serial_path: Optional[Path] = None
@@ -718,7 +720,7 @@ class QemuSession:
 
         cmd = [
             "qemu-system-x86_64",
-            "-machine", "q35",
+            "-machine", self.machine,
             "-m", f"{self.memory_mb}M",
             "-net", "none",
             "-display", "none",
@@ -1205,6 +1207,10 @@ def main(argv: list[str]) -> int:
         "usb_ehci_uhci_ohci_smoke",
         "usb_hotplug_live",
         "ahci_swanfs_persist",
+        "nvme_storage_probe",
+        "ide_ata_pio_probe",
+        "usb_msc_xhci_rw",
+        "usb_msc_ehci_hotplug",
     )
 
     if args.skip_qemu:
@@ -1685,6 +1691,243 @@ def main(argv: list[str]) -> int:
             return "C=swanfs B=fat16, WAL write+sync -> reboot -> cat OK"
 
     record_test(results, "ahci_swanfs_persist", _run_ahci_persist)
+
+    # 9. NVMe PCIe controller + SwanFS R/W/Flush
+    def _run_nvme_probe() -> str:
+        if not DATA_IMAGE_PATH.is_file():
+            raise TestFailure(f"missing {DATA_IMAGE_PATH}")
+        with tempfile.TemporaryDirectory(prefix="swanos-nvme-") as td:
+            temp_data = Path(td) / "data.img"
+            shutil.copy2(DATA_IMAGE_PATH, temp_data)
+            nvme_args = [
+                "-drive", f"if=none,id=nv0,format=raw,file={temp_data}",
+                "-device", "nvme,serial=swan0,drive=nv0",
+            ]
+            with QemuSession(
+                drive_path=IMAGE_PATH,
+                is_iso=False,
+                memory_mb=256,
+                ovmf_code=ovmf_code,
+                ovmf_vars=ovmf_vars,
+                enable_monitor=True,
+                extra_args=nvme_args,
+            ) as s:
+                log = s.wait_for_boot(args.timeout)
+                if args.verbose:
+                    print_serial_log("nvme_storage_probe", log)
+                check_serial_failures(log)
+                sm = re.search(
+                    r"storage: blk=(\d+) ahci=(\d+) nvme=(\d+) ide=(\d+) usb=(\d+)",
+                    log,
+                )
+                if not sm or int(sm.group(3)) < 1:
+                    raise TestFailure(f"expected nvme>=1 in storage line:\n{log}")
+                if "vfs: C=swanfs B=fat16 R=ramfs V=devfs" not in log:
+                    raise TestFailure(f"unexpected VFS mounts on NVMe boot:\n{log}")
+                if "fs: self-test OK" not in log:
+                    raise TestFailure("missing 'fs: self-test OK' on NVMe boot")
+
+                time.sleep(0.15)
+                qemu_type_line(s, "write C:\\NVME.TXT nvme-rw-ok")
+                time.sleep(0.1)
+                qemu_type_line(s, "sync")
+                time.sleep(0.1)
+                qemu_type_line(s, "cat C:\\NVME.TXT")
+                deadline = time.monotonic() + 4.0
+                while time.monotonic() < deadline:
+                    cur = s.read_serial()
+                    check_serial_failures(cur)
+                    if "term: cat nvme-rw-ok" in cur:
+                        return f"{sm.group(0)} | C=swanfs R/W/flush OK"
+                    time.sleep(0.05)
+                raise TestFailure(f"NVMe read/write verification failed:\n{s.read_serial()}")
+
+    record_test(results, "nvme_storage_probe", _run_nvme_probe)
+
+    # 10. Legacy IDE / ATA PIO fallback (-machine pc)
+    def _run_ide_probe() -> str:
+        if not DATA_IMAGE_PATH.is_file():
+            raise TestFailure(f"missing {DATA_IMAGE_PATH}")
+        with tempfile.TemporaryDirectory(prefix="swanos-ide-") as td:
+            temp_data = Path(td) / "data.img"
+            shutil.copy2(DATA_IMAGE_PATH, temp_data)
+            ide_args = [
+                "-drive", f"if=ide,index=1,media=disk,format=raw,file={temp_data}",
+            ]
+            with QemuSession(
+                drive_path=IMAGE_PATH,
+                is_iso=False,
+                memory_mb=256,
+                ovmf_code=ovmf_code,
+                ovmf_vars=ovmf_vars,
+                enable_monitor=True,
+                extra_args=ide_args,
+                machine="pc",
+            ) as s:
+                log = s.wait_for_boot(args.timeout)
+                if args.verbose:
+                    print_serial_log("ide_ata_pio_probe", log)
+                check_serial_failures(log)
+                sm = re.search(
+                    r"storage: blk=(\d+) ahci=(\d+) nvme=(\d+) ide=(\d+) usb=(\d+)",
+                    log,
+                )
+                if not sm or int(sm.group(4)) < 1:
+                    raise TestFailure(f"expected ide>=1 in storage line:\n{log}")
+                if "vfs: C=swanfs B=fat16 R=ramfs V=devfs" not in log:
+                    raise TestFailure(f"unexpected VFS mounts on IDE boot:\n{log}")
+                if "fs: self-test OK" not in log:
+                    raise TestFailure("missing 'fs: self-test OK' on IDE boot")
+
+                time.sleep(0.15)
+                qemu_type_line(s, "write C:\\IDE.TXT ide-pio-ok")
+                time.sleep(0.1)
+                qemu_type_line(s, "sync")
+                time.sleep(0.1)
+                qemu_type_line(s, "cat C:\\IDE.TXT")
+                deadline = time.monotonic() + 4.0
+                while time.monotonic() < deadline:
+                    cur = s.read_serial()
+                    check_serial_failures(cur)
+                    if "term: cat ide-pio-ok" in cur:
+                        return f"{sm.group(0)} | pc IDE R/W/flush OK"
+                    time.sleep(0.05)
+                raise TestFailure(f"IDE ATA PIO read/write verification failed:\n{s.read_serial()}")
+
+    record_test(results, "ide_ata_pio_probe", _run_ide_probe)
+
+    # 11. USB Mass Storage (BOT + SCSI) on xHCI + detach
+    def _run_usb_msc_xhci() -> str:
+        if not DATA_IMAGE_PATH.is_file():
+            raise TestFailure(f"missing {DATA_IMAGE_PATH}")
+        with tempfile.TemporaryDirectory(prefix="swanos-usbmsc-") as td:
+            temp_data = Path(td) / "usb_data.img"
+            shutil.copy2(DATA_IMAGE_PATH, temp_data)
+            usb_args = [
+                "-device", "qemu-xhci,id=xhci",
+                "-drive", f"if=none,id=u0,format=raw,file={temp_data}",
+                "-device", "usb-storage,bus=xhci.0,drive=u0,id=umsc0",
+            ]
+            with QemuSession(
+                drive_path=IMAGE_PATH,
+                is_iso=False,
+                memory_mb=256,
+                ovmf_code=ovmf_code,
+                ovmf_vars=ovmf_vars,
+                enable_monitor=True,
+                extra_args=usb_args,
+            ) as s:
+                log = s.wait_for_boot(args.timeout)
+                if args.verbose:
+                    print_serial_log("usb_msc_xhci_rw", log)
+                check_serial_failures(log)
+                sm = re.search(
+                    r"storage: blk=(\d+) ahci=(\d+) nvme=(\d+) ide=(\d+) usb=(\d+)",
+                    log,
+                )
+                if not sm or int(sm.group(5)) < 1:
+                    raise TestFailure(f"expected usb>=1 in storage line:\n{log}")
+                if "vfs: C=swanfs B=fat16 R=ramfs V=devfs" not in log:
+                    raise TestFailure(f"unexpected VFS mounts on USB MSC boot:\n{log}")
+
+                time.sleep(0.15)
+                qemu_type_line(s, "write C:\\USB.TXT usb-msc-ok")
+                time.sleep(0.1)
+                qemu_type_line(s, "sync")
+                time.sleep(0.1)
+                qemu_type_line(s, "cat C:\\USB.TXT")
+                deadline = time.monotonic() + 4.0
+                got_rw = False
+                while time.monotonic() < deadline:
+                    cur = s.read_serial()
+                    check_serial_failures(cur)
+                    if "term: cat usb-msc-ok" in cur:
+                        got_rw = True
+                        break
+                    time.sleep(0.05)
+                if not got_rw:
+                    raise TestFailure(f"USB MSC xHCI R/W failed:\n{s.read_serial()}")
+
+                qemu_send_monitor_commands(s, ["device_del umsc0"])
+                deadline = time.monotonic() + 3.0
+                detached = False
+                while time.monotonic() < deadline:
+                    cur = s.read_serial()
+                    check_serial_failures(cur)
+                    if "storage: hotplug detach usb0" in cur:
+                        detached = True
+                        break
+                    time.sleep(0.05)
+                if not detached:
+                    raise TestFailure(
+                        f"timed out waiting for 'storage: hotplug detach usb0':\n{s.read_serial()}"
+                    )
+                return f"{sm.group(0)} | xHCI BOT R/W + detach OK"
+
+    record_test(results, "usb_msc_xhci_rw", _run_usb_msc_xhci)
+
+    # 12. USB Mass Storage live hot-plug attach/detach on EHCI (auto-mount D:\)
+    def _run_usb_msc_ehci_hotplug() -> str:
+        if not DATA_IMAGE_PATH.is_file():
+            raise TestFailure(f"missing {DATA_IMAGE_PATH}")
+        with tempfile.TemporaryDirectory(prefix="swanos-usbehci-") as td:
+            temp_data = Path(td) / "data.img"
+            temp_usb = Path(td) / "usb_fat.img"
+            shutil.copy2(DATA_IMAGE_PATH, temp_data)
+            shutil.copy2(IMAGE_PATH, temp_usb)
+            args_extra = [
+                "-drive", f"format=raw,file={temp_data}",
+                "-device", "ich9-usb-ehci1,id=ehci",
+            ]
+            with QemuSession(
+                drive_path=IMAGE_PATH,
+                is_iso=False,
+                memory_mb=256,
+                ovmf_code=ovmf_code,
+                ovmf_vars=ovmf_vars,
+                enable_monitor=True,
+                extra_args=args_extra,
+            ) as s:
+                log = s.wait_for_boot(args.timeout)
+                if args.verbose:
+                    print_serial_log("usb_msc_ehci_hotplug", log)
+                check_serial_failures(log)
+
+                qemu_send_monitor_commands(s, [
+                    f"drive_add 0 if=none,id=uhp,format=raw,file={temp_usb}",
+                    "device_add usb-storage,bus=ehci.0,drive=uhp,id=uhp0",
+                ])
+                deadline = time.monotonic() + 5.0
+                attached = False
+                while time.monotonic() < deadline:
+                    cur = s.read_serial()
+                    check_serial_failures(cur)
+                    if re.search(r"storage: hotplug attach usb0 -> D:\\", cur):
+                        attached = True
+                        break
+                    time.sleep(0.05)
+                if not attached:
+                    raise TestFailure(
+                        f"timed out waiting for EHCI USB MSC hot-plug attach -> D:\\:\n{s.read_serial()}"
+                    )
+
+                qemu_send_monitor_commands(s, ["device_del uhp0"])
+                deadline = time.monotonic() + 4.0
+                detached = False
+                while time.monotonic() < deadline:
+                    cur = s.read_serial()
+                    check_serial_failures(cur)
+                    if re.search(r"storage: hotplug detach usb0 -> D:\\", cur):
+                        detached = True
+                        break
+                    time.sleep(0.05)
+                if not detached:
+                    raise TestFailure(
+                        f"timed out waiting for EHCI USB MSC hot-plug detach:\n{s.read_serial()}"
+                    )
+                return "EHCI BOT hot-plug attach -> D:\\ + detach OK"
+
+    record_test(results, "usb_msc_ehci_hotplug", _run_usb_msc_ehci_hotplug)
 
     return print_summary(results)
 

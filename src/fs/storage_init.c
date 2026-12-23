@@ -1,10 +1,13 @@
 #include "fs/storage_init.h"
 #include "drivers/storage/ahci.h"
+#include "drivers/storage/ata_pio.h"
 #include "drivers/storage/bcache.h"
 #include "drivers/storage/block.h"
 #include "drivers/storage/crc32.h"
+#include "drivers/storage/nvme.h"
 #include "drivers/storage/partition.h"
 #include "drivers/storage/ramdisk.h"
+#include "drivers/usb/usb_msc.h"
 #include "fs/devfs.h"
 #include "fs/fat.h"
 #include "fs/ramfs.h"
@@ -213,14 +216,185 @@ static bool run_storage_self_tests(void) {
     return run_swanfs_wal_crash_test();
 }
 
+static blkdev_t *g_pending_attach[BLK_MAX_DEVICES];
+static uint32_t  g_pending_count = 0U;
+static bool      g_hotplug_enabled = false;
+
+static bool is_dev_mounted(blkdev_t *dev) {
+    if (!dev) {
+        return false;
+    }
+    for (char d = 'A'; d <= 'Z'; ++d) {
+        vfs_mount_t *m = vfs_get_mount(d);
+        if (m && m->dev == dev) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool has_child_partitions(blkdev_t *disk) {
+    if (!disk) {
+        return false;
+    }
+    uint32_t n = blk_count();
+    for (uint32_t i = 0U; i < n; ++i) {
+        blkdev_t *d = blk_get_at(i);
+        if (d && d->parent == disk) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static char find_free_drive_letter(void) {
+    for (char d = 'D'; d <= 'Z'; ++d) {
+        if (d == 'R' || d == 'V') {
+            continue;
+        }
+        if (vfs_get_mount(d) == NULL) {
+            return d;
+        }
+    }
+    return '\0';
+}
+
+static void log_hotplug_mount(const char *action, const char *dev_name, char drive) {
+    serial_write_str("storage: hotplug ");
+    serial_write_str(action);
+    serial_write_str(" ");
+    serial_write_str(dev_name ? dev_name : "?");
+    if (drive != '\0') {
+        char ds[5] = { drive, ':', '\\', '\0' };
+        serial_write_str(" -> ");
+        serial_write_str(ds);
+    }
+    serial_write_str("\n");
+}
+
+static bool try_automount_dev(blkdev_t *dev, bool log_it) {
+    if (!dev || dev->bus_type == BLK_BUS_RAMDISK ||
+        (dev->flags & BLK_FLAG_INTERNAL) != 0U || is_dev_mounted(dev)) {
+        return false;
+    }
+    char letter = find_free_drive_letter();
+    if (letter == '\0') {
+        return false;
+    }
+    if (vfs_mount_auto(letter, dev, 0U) == VFS_OK) {
+        if (log_it) {
+            log_hotplug_mount("attach", dev->name, letter);
+        }
+        return true;
+    }
+    return false;
+}
+
+static void storage_hotplug_cb(blkdev_t *dev, bool added) {
+    if (!dev || dev->bus_type == BLK_BUS_RAMDISK) {
+        return;
+    }
+    if (added) {
+        if (!g_hotplug_enabled || (dev->flags & BLK_FLAG_PARTITION) != 0U) {
+            return;
+        }
+        for (uint32_t i = 0U; i < g_pending_count; ++i) {
+            if (g_pending_attach[i] == dev) {
+                return;
+            }
+        }
+        if (g_pending_count < BLK_MAX_DEVICES) {
+            g_pending_attach[g_pending_count++] = dev;
+        }
+        return;
+    }
+
+    /* Detach: remove from pending queue if not yet scanned. */
+    for (uint32_t i = 0U; i < g_pending_count; ++i) {
+        if (g_pending_attach[i] == dev) {
+            for (uint32_t j = i; j + 1U < g_pending_count; ++j) {
+                g_pending_attach[j] = g_pending_attach[j + 1U];
+            }
+            --g_pending_count;
+            break;
+        }
+    }
+
+    /* Invalidate cache before unmounting so we don't try to flush a gone device. */
+    bcache_invalidate_dev(dev);
+    char mounted_drive = '\0';
+    for (char d = 'A'; d <= 'Z'; ++d) {
+        vfs_mount_t *m = vfs_get_mount(d);
+        if (m && m->dev == dev) {
+            mounted_drive = d;
+            break;
+        }
+    }
+    (void)vfs_unmount_dev(dev);
+    if (g_hotplug_enabled) {
+        log_hotplug_mount("detach", dev->name, mounted_drive);
+    }
+}
+
+void storage_poll(void) {
+    if (!g_hotplug_enabled || g_pending_count == 0U) {
+        return;
+    }
+
+    /* Take local copy in case callbacks mutate the queue. */
+    blkdev_t *todo[BLK_MAX_DEVICES];
+    uint32_t n = g_pending_count;
+    for (uint32_t i = 0U; i < n; ++i) {
+        todo[i] = g_pending_attach[i];
+    }
+    g_pending_count = 0U;
+
+    for (uint32_t i = 0U; i < n; ++i) {
+        blkdev_t *disk = todo[i];
+        if (!disk || blk_find_by_name(disk->name) != disk) {
+            continue;
+        }
+        int parts = part_scan_disk(disk);
+        bool mounted_any = false;
+        if (parts > 0) {
+            uint32_t total = blk_count();
+            blkdev_t *children[BLK_MAX_DEVICES];
+            uint32_t nc = 0U;
+            for (uint32_t k = 0U; k < total && nc < BLK_MAX_DEVICES; ++k) {
+                blkdev_t *c = blk_get_at(k);
+                if (c && c->parent == disk) {
+                    children[nc++] = c;
+                }
+            }
+            for (uint32_t k = 0U; k < nc; ++k) {
+                if (try_automount_dev(children[k], true)) {
+                    mounted_any = true;
+                }
+            }
+        } else {
+            mounted_any = try_automount_dev(disk, true);
+        }
+        if (!mounted_any) {
+            log_hotplug_mount("attach", disk->name, '\0');
+        }
+    }
+}
+
 bool storage_init(void) {
+    g_pending_count = 0U;
+    g_hotplug_enabled = false;
+
     blk_init();
     if (!bcache_init()) {
         serial_write_str("storage: bcache init failed\n");
         return false;
     }
+    blk_set_hotplug_cb(storage_hotplug_cb);
 
     uint32_t ahci_drives = ahci_init();
+    uint32_t nvme_drives = nvme_init();
+    uint32_t ide_drives  = ata_pio_init();
+    uint32_t usb_drives  = usb_msc_register_pending();
 
     /* Snapshot raw disks before scanning so newly registered partitions don't confuse iteration. */
     uint32_t raw_count = blk_count();
@@ -287,6 +461,20 @@ bool storage_init(void) {
         }
     }
 
+    /* Auto-mount any remaining USB MSC volumes (or partitions) on D:\..Z:\. */
+    for (uint32_t i = 0U; i < total_blk; ++i) {
+        blkdev_t *d = blk_get_at(i);
+        if (!d || d->bus_type == BLK_BUS_RAMDISK || (d->flags & BLK_FLAG_INTERNAL) != 0U) {
+            continue;
+        }
+        bool is_usb = (d->bus_type == BLK_BUS_USB) ||
+                      (d->parent && d->parent->bus_type == BLK_BUS_USB);
+        if (!is_usb || has_child_partitions(d)) {
+            continue;
+        }
+        (void)try_automount_dev(d, false);
+    }
+
     /* Seed C:\ fallback note if running on volatile RamFS. */
     vfs_mount_t *cm = vfs_get_mount('C');
     if (cm && vfs_str_eq_ci(cm->fs_name, "ramfs")) {
@@ -297,12 +485,19 @@ bool storage_init(void) {
     }
 
     (void)vfs_set_drive('C');
+    g_hotplug_enabled = true;
 
     /* Log COM1 summary markers strictly between i2c: and gui: desktop ready. */
     serial_write_str("storage: blk=");
     log_u32(total_blk);
     serial_write_str(" ahci=");
     log_u32(ahci_drives);
+    serial_write_str(" nvme=");
+    log_u32(nvme_drives);
+    serial_write_str(" ide=");
+    log_u32(ide_drives);
+    serial_write_str(" usb=");
+    log_u32(usb_drives);
     serial_write_str("\n");
 
     vfs_mount_t *bm = vfs_get_mount('B');

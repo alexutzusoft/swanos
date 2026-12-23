@@ -70,8 +70,18 @@ extern "C" {
 #define USB_DESC_SS_HUB    0x2AU
 
 /* Device / Interface classes */
-#define USB_CLASS_HID 0x03U
-#define USB_CLASS_HUB 0x09U
+#define USB_CLASS_HID          0x03U
+#define USB_CLASS_MSC          0x08U
+#define USB_CLASS_HUB          0x09U
+
+/* USB Mass Storage subclass / protocol (BOT) */
+#define USB_MSC_SUBCLASS_SCSI  0x06U
+#define USB_MSC_PROTO_BOT      0x50U
+
+/* Bulk transfer return codes */
+#define USB_BULK_OK            0
+#define USB_BULK_ERR          (-1)
+#define USB_BULK_STALL        (-2)
 
 /* Endpoint transfer types */
 #define USB_EP_TYPE_CONTROL 0U
@@ -202,10 +212,14 @@ typedef struct usb_hc_ops {
     int  (*update_ep0_mps)(struct usb_hc *hc, struct usb_device *dev, uint16_t mps);
     int  (*configure_ep)(struct usb_hc *hc, struct usb_device *dev, usb_endpoint_t *ep);
     void (*free_ep)(struct usb_hc *hc, struct usb_device *dev, usb_endpoint_t *ep);
+    int  (*reset_ep)(struct usb_hc *hc, struct usb_device *dev, usb_endpoint_t *ep);
     int  (*configure_hub)(struct usb_hc *hc, struct usb_device *dev,
                           uint8_t num_ports, int is_mtt);
     int  (*control_xfer)(struct usb_hc *hc, struct usb_device *dev,
                          const usb_setup_t *setup, void *data, uint16_t len);
+    int  (*bulk_xfer)(struct usb_hc *hc, struct usb_device *dev,
+                      usb_endpoint_t *ep, void *data, uint32_t len,
+                      uint32_t *actual_len, uint32_t timeout_ms);
     int  (*start_intr_in)(struct usb_hc *hc, struct usb_device *dev,
                           usb_endpoint_t *ep, void *buf, uint16_t len);
     int  (*poll_intr_in)(struct usb_hc *hc, struct usb_device *dev,
@@ -269,6 +283,7 @@ typedef struct {
     uint32_t keyboards;
     uint32_t mice;
     uint32_t tablets;
+    uint32_t msc_count;
 } usb_stats_t;
 
 /* Core public API (src/drivers/usb/usb_core.c) */
@@ -283,6 +298,9 @@ void     usb_dma_free_page(uint64_t phys);
 void     usb_delay_ms(uint32_t ms);
 int      usb_control_xfer(usb_device_t *dev, uint8_t bmRequestType, uint8_t bRequest,
                           uint16_t wValue, uint16_t wIndex, void *data, uint16_t len);
+int      usb_bulk_xfer(usb_device_t *dev, usb_endpoint_t *ep, void *data, uint32_t len,
+                       uint32_t *actual_len, uint32_t timeout_ms);
+int      usb_clear_halt(usb_device_t *dev, usb_endpoint_t *ep);
 int      usb_get_descriptor(usb_device_t *dev, uint8_t desc_type, uint8_t desc_idx,
                             uint16_t iface_or_lang, void *buf, uint16_t len);
 int      usb_register_hc(usb_hc_t *hc);

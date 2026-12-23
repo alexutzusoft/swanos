@@ -10,6 +10,7 @@
 
 extern void *memcpy(void *dst, const void *src, size_t count);
 extern void *memset(void *dst, int value, size_t count);
+extern int   memcmp(const void *lhs, const void *rhs, size_t count);
 
 #define AHCI_MAX_CTRLS  4
 #define AHCI_MAX_PORTS  32
@@ -118,8 +119,16 @@ typedef struct {
     bool              lba48;
 } ahci_drive_t;
 
-static uint32_t g_ctrl_count = 0U;
-static uint32_t g_drive_count = 0U;
+typedef struct {
+    uint64_t sectors;
+    uint16_t serial[10];
+    uint16_t model[20];
+} ahci_id_rec_t;
+
+static uint32_t      g_ctrl_count = 0U;
+static uint32_t      g_drive_count = 0U;
+static ahci_id_rec_t g_ahci_ids[AHCI_MAX_PORTS];
+static uint32_t      g_ahci_id_count = 0U;
 
 static inline uint32_t mmio_read32(volatile uint8_t *base, uint32_t off) {
     return *(volatile uint32_t *)(base + off);
@@ -439,6 +448,12 @@ static bool ahci_init_port(volatile uint8_t *abar, uint32_t port_idx) {
         port_stop(p);
         goto fail;
     }
+    if (g_ahci_id_count < AHCI_MAX_PORTS) {
+        ahci_id_rec_t *rec = &g_ahci_ids[g_ahci_id_count++];
+        rec->sectors = sectors;
+        memcpy(rec->serial, &id[10], sizeof(rec->serial));
+        memcpy(rec->model, &id[27], sizeof(rec->model));
+    }
     ++g_drive_count;
     return true;
 
@@ -456,6 +471,7 @@ fail:
 uint32_t ahci_init(void) {
     g_ctrl_count = 0U;
     g_drive_count = 0U;
+    g_ahci_id_count = 0U;
 
     pci_device_t devs[AHCI_MAX_CTRLS];
     int found = pci_find_class_progif(0x01U, 0x06U, 0x01U, devs, AHCI_MAX_CTRLS);
@@ -510,4 +526,18 @@ uint32_t ahci_get_controller_count(void) {
 
 uint32_t ahci_get_drive_count(void) {
     return g_drive_count;
+}
+
+bool ahci_matches_drive_id(uint64_t sectors, const uint16_t *id_words) {
+    if (!id_words) {
+        return false;
+    }
+    for (uint32_t i = 0; i < g_ahci_id_count; ++i) {
+        if (g_ahci_ids[i].sectors == sectors &&
+            memcmp(g_ahci_ids[i].serial, &id_words[10], sizeof(g_ahci_ids[i].serial)) == 0 &&
+            memcmp(g_ahci_ids[i].model, &id_words[27], sizeof(g_ahci_ids[i].model)) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
