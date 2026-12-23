@@ -103,6 +103,8 @@ section_headers:
 ; ----------------------------------------------------------------------------
 text_start:
 %include "src/boot/boot.asm"
+%include "src/arch/gdt.asm"
+%include "src/arch/idt.asm"
 %include "src/kernel/kernel.asm"
 %include "src/drivers/framebuffer.asm"
 %include "src/drivers/serial.asm"
@@ -148,6 +150,43 @@ fb_margin_x:        dd 0
 
 ; Serial driver state
 serial_ready:       db 0
+
+; GDT, TSS, and IST1 #DF stack (runtime base patched in gdt_init)
+    align 16, db 0
+gdt_table:
+    dq 0x0000000000000000               ; 0x00: Null descriptor
+    dq 0x00AF9A000000FFFF               ; 0x08: Kernel Code 64-bit
+    dq 0x00CF92000000FFFF               ; 0x10: Kernel Data 64-bit
+    dq 0x00CFF2000000FFFF               ; 0x18: User Data 64-bit
+    dq 0x00AFFA000000FFFF               ; 0x20: User Code 64-bit
+    dq 0x0000000000000000               ; 0x28: TSS low qword
+    dq 0x0000000000000000               ; 0x30: TSS high qword
+
+    align 2, db 0
+gdtr:
+    dw 0
+    dq 0
+
+    align 16, db 0
+tss64:
+    times TSS_SIZE db 0
+
+    align 16, db 0
+ist1_stack:
+    times IST1_STACK_SIZE db 0
+
+; IDT and exception formatter scratch buffer
+    align 16, db 0
+idt_table:
+    times IDT_SIZE db 0
+
+    align 2, db 0
+idtr:
+    dw 0
+    dq 0
+
+exc_hex_buf:
+    times 20 db 0
 
 ; 3D cube geometry, constants, and animation state
     align 4, db 0

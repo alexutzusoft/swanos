@@ -49,6 +49,15 @@ kernel_main:
     call    serial_write_hex64
     lea     rcx, [msg_serial_nl]
     call    serial_write_str
+
+    ; Replace firmware GDT/IDT with SwanOS-owned tables and exception handlers
+    call    gdt_init
+    lea     rcx, [msg_serial_gdt_ok]
+    call    serial_write_str
+    call    idt_init
+    lea     rcx, [msg_serial_idt_ok]
+    call    serial_write_str
+
     call    cube_init
 
     ; Draw static background and centered "SwanOS" title once

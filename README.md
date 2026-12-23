@@ -61,6 +61,8 @@ SwanOS starts in pure assembly today, with plans to use C/C++ in the future as i
 | `src/boot/efi_defs.inc` | UEFI struct offsets, status codes, and `BootInfo` layout. |
 | `src/boot/efi_header.asm` | Pure NASM PE32+ header emitting `BOOTX64.EFI` with `nasm -f bin`. |
 | `src/boot/boot.asm` | `efi_main` entry: locates GOP, allocates back buffer, exits Boot Services, calls `kernel_main`. |
+| `src/arch/gdt.asm` | SwanOS-owned 64-bit GDT, TSS, and IST1 stack for `#DF`. |
+| `src/arch/idt.asm` | 256-entry 64-bit IDT and CPU exception handlers (serial + screen dump). |
 | `src/kernel/kernel.asm` | Kernel entry: initializes framebuffer & cube, draws title, runs 60 FPS loop. |
 | `src/drivers/framebuffer.asm` | Double-buffered GOP framebuffer driver (pixels, spans, rects, lines, scaled text). |
 | `src/drivers/serial.asm` | Polling COM1 (`0x3F8`) 16550 UART serial driver (`115200 8N1`) for headless logging. |
