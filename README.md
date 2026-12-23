@@ -63,6 +63,9 @@ SwanOS uses hybrid NASM assembly and freestanding C/C++ (Clang + `lld-link`) as 
 | `src/boot/boot.asm` | `efi_main` entry: locates GOP, allocates back buffer, exits Boot Services, calls `kernel_main`. |
 | `src/arch/gdt.asm` | SwanOS-owned 64-bit GDT, TSS, and IST1 stack for `#DF`. |
 | `src/arch/idt.asm` | 256-entry 64-bit IDT and CPU exception handlers (serial + screen dump). |
+| `src/arch/irq.asm` | Port I/O helpers, interrupt control (`sti`/`cli`/`hlt`), and IRQ 0–15 stubs. |
+| `src/arch/irq.h` | C/C++ declarations for port I/O, 8259 PIC, IRQ dispatcher, and PIT Ch0 timer. |
+| `src/arch/pic.c` | Dual 8259 PIC remap (`0x20`–`0x2F`), masking, EOI, and spurious-safe IRQ dispatch. |
 | `src/mm/pmm.asm` | `4 KiB` physical page frame bitmap allocator consuming UEFI conventional memory. |
 | `src/mm/vmm.asm` | 4-level x86-64 paging (`PML4`–`PT`, `4 KiB` pages) with SwanOS-owned `CR3`. |
 | `src/mm/heap.h` | Kernel heap API (`kmalloc`, `kcalloc`, `krealloc`, `kfree`, `heap_get_stats`). |
@@ -74,6 +77,7 @@ SwanOS uses hybrid NASM assembly and freestanding C/C++ (Clang + `lld-link`) as 
 | `src/kernel/kernel_c.cpp` | Freestanding C++20 runtime check (`kernel_c_init`) logging via COM1 and exercising `.reloc`. |
 | `src/drivers/framebuffer.asm` | Double-buffered GOP framebuffer driver (pixels, spans, rects, lines, scaled text). |
 | `src/drivers/serial.asm` | Polling COM1 (`0x3F8`) 16550 UART serial driver (`115200 8N1`) for headless logging. |
+| `src/drivers/pit.c` | PIT Channel 0 periodic IRQ 0 timer (100 Hz tick counter and uptime helper). |
 | `src/drivers/timer.asm` | PIT Channel 2 one-shot timer for ~60 FPS frame pacing. |
 | `src/graphics/cube.asm` | Pure assembly SSE2 + x87 3D spinning cube renderer with shading and edges. |
 | `src/lib/font.asm` | `8×8` ASCII bitmap font (`0x20`–`0x7E`, bit 0 leftmost). |

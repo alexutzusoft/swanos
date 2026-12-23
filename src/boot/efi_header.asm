@@ -29,6 +29,13 @@ global vmm_get_mapped_pages
 global vmm_virt_to_phys
 global vmm_map_page
 global vmm_unmap_page
+global io_outb
+global io_inb
+global io_wait
+global irq_enable
+global irq_disable
+global irq_halt_once
+global irq_install_stubs
 
 ; ----------------------------------------------------------------------------
 ; .text Section (efi_main MUST be the first symbol in .text)
@@ -37,6 +44,7 @@ section .text align=16
 %include "src/boot/boot.asm"
 %include "src/arch/gdt.asm"
 %include "src/arch/idt.asm"
+%include "src/arch/irq.asm"
 %include "src/mm/pmm.asm"
 %include "src/mm/vmm.asm"
 %include "src/kernel/kernel.asm"

@@ -1,3 +1,4 @@
+#include "arch/irq.h"
 #include "kernel/swanos.h"
 #include "mm/heap.h"
 
@@ -295,5 +296,32 @@ extern "C" void kernel_c_init(void) {
         serial_write_str("heap: self-test OK\n");
     } else {
         serial_write_str("heap: self-test FAILED\n");
+    }
+
+    pic_init();
+    irq_install_stubs();
+    pit_timer_init(100);
+    pic_clear_mask(0);
+    irq_enable();
+
+    serial_write_str("irq: PIC remapped (0x20-0x2F), PIT Ch0 100 Hz, sti OK\n");
+
+    const uint64_t t0 = pit_get_ticks();
+    uint64_t t_now = t0;
+    for (uint32_t iter = 0; iter < 1000U; ++iter) {
+        t_now = pit_get_ticks();
+        if (t_now >= t0 + 3ULL) {
+            break;
+        }
+        irq_halt_once();
+    }
+
+    const uint64_t elapsed = t_now - t0;
+    if (elapsed >= 3ULL) {
+        serial_write_str("irq: ticks=");
+        serial_write_hex64(elapsed);
+        serial_write_str(" self-test OK\n");
+    } else {
+        serial_write_str("irq: self-test FAILED\n");
     }
 }

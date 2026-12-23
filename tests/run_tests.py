@@ -95,6 +95,7 @@ class BootMetrics:
     heap_base: int
     heap_mapped: int
     heap_free: int
+    irq_ticks: int
     serial_log: str
 
 
@@ -430,6 +431,8 @@ def parse_and_verify_boot_log(log: str, expected_version: str) -> BootMetrics:
             r"heap: base=(0x[0-9A-Fa-f]+) mapped=(0x[0-9A-Fa-f]+) free=(0x[0-9A-Fa-f]+)",
         ),
         ("heap_ok", r"heap: self-test OK"),
+        ("irq_init", r"irq: PIC remapped \(0x20-0x2F\), PIT Ch0 100 Hz, sti OK"),
+        ("irq_ok", r"irq: ticks=(0x[0-9A-Fa-f]+) self-test OK"),
     ]
 
     cursor = 0
@@ -501,6 +504,10 @@ def parse_and_verify_boot_log(log: str, expected_version: str) -> BootMetrics:
             f"expected 0 < heap.free (0x{heap_free:X}) < heap.mapped (0x{heap_mapped:X})"
         )
 
+    irq_ticks = int(captured["irq_ok"].group(1), 16)
+    if irq_ticks < 3:
+        raise TestFailure(f"expected irq_ticks >= 3, got {irq_ticks}")
+
     return BootMetrics(
         fb_front=fb_front,
         fb_back=fb_back,
@@ -520,6 +527,7 @@ def parse_and_verify_boot_log(log: str, expected_version: str) -> BootMetrics:
         heap_base=heap_base,
         heap_mapped=heap_mapped,
         heap_free=heap_free,
+        irq_ticks=irq_ticks,
         serial_log=log,
     )
 
@@ -607,7 +615,7 @@ class QemuSession:
         while time.monotonic() < deadline:
             log = self.read_serial()
             check_serial_failures(log)
-            if "heap: self-test OK" in log:
+            if re.search(r"irq: ticks=0x[0-9A-Fa-f]+ self-test OK", log):
                 return log
             if self.proc is not None and self.proc.poll() is not None:
                 err = self.read_stderr()
@@ -619,7 +627,7 @@ class QemuSession:
 
         log = self.read_serial()
         raise TestFailure(
-            f"timed out after {timeout_sec:.1f}s waiting for 'heap: self-test OK' "
+            f"timed out after {timeout_sec:.1f}s waiting for 'irq: ticks=0x... self-test OK' "
             f"(captured {len(log)} serial bytes)"
         )
 
@@ -951,7 +959,8 @@ def main(argv: list[str]) -> int:
                         duration=time.monotonic() - t0,
                         detail=(
                             f"pmm_total={metrics_256m.pmm_total:,} pg, "
-                            f"vmm_mapped={metrics_256m.vmm_mapped:,} pg, heap OK"
+                            f"vmm_mapped={metrics_256m.vmm_mapped:,} pg, "
+                            f"heap OK, irq_ticks={metrics_256m.irq_ticks}"
                         ),
                     )
                 )
@@ -1031,7 +1040,7 @@ def main(argv: list[str]) -> int:
                 if args.verbose:
                     print_serial_log("qemu_boot_iso_256m", session.read_serial())
             m = parse_and_verify_boot_log(log, version_info.version)
-            return f"pmm_total={m.pmm_total:,} pg, heap OK"
+            return f"pmm_total={m.pmm_total:,} pg, heap OK, irq_ticks={m.irq_ticks}"
 
     record_test(results, "qemu_boot_iso_256m", _run_iso_boot)
 
