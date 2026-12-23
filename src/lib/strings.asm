@@ -41,6 +41,27 @@ msg_serial_gdt_ok:
 msg_serial_idt_ok:
     db "idt: loaded (256 vectors)", 10, 0
 
+msg_serial_pmm:
+    db "pmm: bitmap=", 0
+
+msg_serial_pmm_total:
+    db " total=", 0
+
+msg_serial_pmm_free:
+    db " free=", 0
+
+msg_serial_pmm_used:
+    db " used=", 0
+
+msg_serial_pmm_fail:
+    db "pmm: init failed", 10, 0
+
+msg_serial_pmm_test_ok:
+    db "pmm: self-test OK", 10, 0
+
+msg_serial_pmm_test_fail:
+    db "pmm: self-test FAILED", 10, 0
+
 msg_exc_banner:
     db 10, "*** SwanOS CPU EXCEPTION ***", 10, 0
 msg_exc_fb_title:

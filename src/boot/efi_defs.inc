@@ -19,6 +19,15 @@ BS_LOCATE_PROTOCOL      equ 0x140
 ; EFI allocation / memory type enums
 EFI_ALLOCATE_ANY_PAGES  equ 0
 EFI_LOADER_DATA         equ 2
+EFI_CONVENTIONAL_MEMORY equ 7
+
+; EFI_MEMORY_DESCRIPTOR offsets (minimum 40 bytes per descriptor)
+EFI_MD_TYPE             equ 0x00    ; dword: memory region type
+EFI_MD_PHYS_START       equ 0x08    ; qword: physical start address
+EFI_MD_VIRT_START       equ 0x10    ; qword: virtual start address
+EFI_MD_NUM_PAGES        equ 0x18    ; qword: number of 4 KiB pages
+EFI_MD_ATTRIBUTE        equ 0x20    ; qword: memory attributes
+EFI_MD_MIN_SIZE         equ 40
 
 ; EFI_GRAPHICS_OUTPUT_PROTOCOL offsets
 GOP_MODE                equ 0x18

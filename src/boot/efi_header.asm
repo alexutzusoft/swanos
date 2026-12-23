@@ -105,6 +105,7 @@ text_start:
 %include "src/boot/boot.asm"
 %include "src/arch/gdt.asm"
 %include "src/arch/idt.asm"
+%include "src/mm/pmm.asm"
 %include "src/kernel/kernel.asm"
 %include "src/drivers/framebuffer.asm"
 %include "src/drivers/serial.asm"
@@ -187,6 +188,15 @@ idtr:
 
 exc_hex_buf:
     times 20 db 0
+
+; Physical Memory Manager (PMM) state
+    align 8, db 0
+pmm_bitmap_phys:    dq 0
+pmm_bitmap_size:    dq 0
+pmm_total_pages:    dq 0
+pmm_used_pages:     dq 0
+pmm_free_pages:     dq 0
+pmm_search_hint:    dq 0
 
 ; 3D cube geometry, constants, and animation state
     align 4, db 0
