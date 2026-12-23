@@ -49,6 +49,26 @@ fb_get_height:
     mov     eax, [fb_height]
     ret
 
+; fb_get_front() -> uint64 [rax]
+fb_get_front:
+    mov     rax, [fb_front]
+    ret
+
+; fb_get_backbuf() -> uint64 [rax]
+fb_get_backbuf:
+    mov     rax, [fb_backbuf]
+    ret
+
+; fb_get_ppsl() -> uint32 [eax]
+fb_get_ppsl:
+    mov     eax, [fb_ppsl]
+    ret
+
+; fb_get_pixel_format() -> uint32 [eax]
+fb_get_pixel_format:
+    mov     eax, [fb_pixel_format]
+    ret
+
 ; fb_encode_color(uint32 rgb [eax]) -> uint32 encoded [eax]
 ; Converts 0x00RRGGBB into the active GOP framebuffer pixel layout.
 fb_encode_color:

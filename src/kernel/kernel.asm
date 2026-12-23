@@ -257,6 +257,11 @@ kernel_main:
 
 .pmm_done:
     call    kernel_c_init
+    call    gui_is_active
+    test    eax, eax
+    jnz     .gui_loop
+
+    ; Fallback bare spinning cube demo if GUI failed to initialize
     call    cube_init
 
     ; Draw static background and centered "SwanOS" title once
@@ -281,3 +286,14 @@ kernel_main:
 
     call    pit_wait_frame
     jmp     .frame_loop
+
+    ; Desktop GUI main loop (~60 FPS paced by PIT Channel 2)
+.gui_loop:
+    mov     ecx, PIT_FRAME_TICKS
+    call    pit_start_frame
+
+    call    kernel_c_poll
+    call    kernel_c_render
+
+    call    pit_wait_frame
+    jmp     .gui_loop

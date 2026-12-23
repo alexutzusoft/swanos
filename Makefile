@@ -37,7 +37,8 @@ OBJS        := $(ENTRY_OBJ) $(C_OBJS) $(CXX_OBJS)
 ASM_FLAGS       := -f win64 -I.
 COMMON_CC_FLAGS := -target x86_64-unknown-windows -ffreestanding \
                    -fno-stack-protector -mno-stack-arg-probe -mno-red-zone \
-                   -fno-builtin -O2 -Wall -Wextra -Isrc
+                   -fno-builtin -O2 -Wall -Wextra -Isrc \
+                   -DSWANOS_VERSION=\"$(VERSION)\"
 CFLAGS          := $(COMMON_CC_FLAGS) -std=c11
 CXXFLAGS        := $(COMMON_CC_FLAGS) -std=c++20 -fno-exceptions -fno-rtti \
                    -fno-threadsafe-statics -fno-use-cxa-atexit

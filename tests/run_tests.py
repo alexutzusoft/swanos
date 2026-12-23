@@ -434,6 +434,7 @@ def parse_and_verify_boot_log(log: str, expected_version: str) -> BootMetrics:
         ("ps2", r"ps2: keyboard OK, mouse OK"),
         ("irq_init", r"irq: PIC remapped \(0x20-0x2F\), PIT Ch0 100 Hz, sti OK"),
         ("irq_ok", r"irq: ticks=(0x[0-9A-Fa-f]+) self-test OK"),
+        ("gui", r"gui: desktop ready"),
     ]
 
     cursor = 0
@@ -616,7 +617,7 @@ class QemuSession:
         while time.monotonic() < deadline:
             log = self.read_serial()
             check_serial_failures(log)
-            if re.search(r"irq: ticks=0x[0-9A-Fa-f]+ self-test OK", log):
+            if "gui: desktop ready" in log:
                 return log
             if self.proc is not None and self.proc.poll() is not None:
                 err = self.read_stderr()
@@ -628,7 +629,7 @@ class QemuSession:
 
         log = self.read_serial()
         raise TestFailure(
-            f"timed out after {timeout_sec:.1f}s waiting for 'irq: ticks=0x... self-test OK' "
+            f"timed out after {timeout_sec:.1f}s waiting for 'gui: desktop ready' "
             f"(captured {len(log)} serial bytes)"
         )
 

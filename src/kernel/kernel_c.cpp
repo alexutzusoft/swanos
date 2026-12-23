@@ -1,5 +1,6 @@
 #include "arch/irq.h"
 #include "drivers/ps2.h"
+#include "gui/gui.h"
 #include "kernel/swanos.h"
 #include "mm/heap.h"
 
@@ -335,11 +336,18 @@ extern "C" void kernel_c_init(void) {
     } else {
         serial_write_str("irq: self-test FAILED\n");
     }
+
+    if (gui_init()) {
+        serial_write_str("gui: desktop ready\n");
+    } else {
+        serial_write_str("gui: init failed\n");
+    }
 }
 
 extern "C" void kernel_c_poll(void) {
     key_event_t kev;
     while (kbd_poll_event(&kev)) {
+        gui_on_key(&kev);
         if (!kev.pressed) {
             continue;
         }
@@ -360,6 +368,7 @@ extern "C" void kernel_c_poll(void) {
     bool had_mouse = false;
     while (mouse_poll_event(&mev)) {
         had_mouse = true;
+        gui_on_mouse(mev.x, mev.y, mev.buttons);
     }
     if (had_mouse) {
         serial_write_str("input: mouse x=");
@@ -369,5 +378,11 @@ extern "C" void kernel_c_poll(void) {
         serial_write_str(" btn=");
         serial_write_hex64(mev.buttons);
         serial_write_str("\n");
+    }
+}
+
+extern "C" void kernel_c_render(void) {
+    if (gui_is_active()) {
+        gui_render();
     }
 }

@@ -3,6 +3,6 @@
 ; ============================================================================
 
 %define SWANOS_VERSION_MAJOR 0
-%define SWANOS_VERSION_MINOR 2
-%define SWANOS_VERSION_PATCH 4
-%define SWANOS_VERSION "0.2.4"
+%define SWANOS_VERSION_MINOR 3
+%define SWANOS_VERSION_PATCH 0
+%define SWANOS_VERSION "0.3.0"

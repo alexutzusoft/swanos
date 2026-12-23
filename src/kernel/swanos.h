@@ -32,13 +32,26 @@ uint64_t vmm_virt_to_phys(uint64_t virt);
 uint32_t vmm_map_page(uint64_t virt, uint64_t phys, uint64_t flags);
 uint32_t vmm_unmap_page(uint64_t virt);
 
-/* Framebuffer dimensions */
+/* GOP pixel format constants (matches src/boot/efi_defs.inc) */
+#define SWANOS_GOP_FMT_RGBX 0U
+#define SWANOS_GOP_FMT_BGRX 1U
+
+/* Framebuffer accessors */
 uint32_t fb_get_width(void);
 uint32_t fb_get_height(void);
+uint64_t fb_get_front(void);
+uint64_t fb_get_backbuf(void);
+uint32_t fb_get_ppsl(void);
+uint32_t fb_get_pixel_format(void);
+
+/* 8x8 ASCII bitmap font (0x20..0x7E, bit 0 = leftmost pixel) */
+extern const uint8_t font_8x8[];
 
 /* Freestanding C/C++ entry hooks called from kernel.asm */
 void kernel_c_init(void);
 void kernel_c_poll(void);
+void kernel_c_render(void);
+int  gui_is_active(void);
 
 #ifdef __cplusplus
 }

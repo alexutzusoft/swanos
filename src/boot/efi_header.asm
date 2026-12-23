@@ -14,11 +14,18 @@ default rel
 extern __ImageBase
 extern kernel_c_init
 extern kernel_c_poll
+extern kernel_c_render
+extern gui_is_active
 
 global efi_main
 global image_get_bounds
 global fb_get_width
 global fb_get_height
+global fb_get_front
+global fb_get_backbuf
+global fb_get_ppsl
+global fb_get_pixel_format
+global font_8x8
 global serial_write_str
 global serial_write_hex64
 global pmm_get_total_pages
