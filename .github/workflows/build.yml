@@ -205,10 +205,13 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends make nasm clang lld mtools xorriso
+          sudo apt-get install -y --no-install-recommends make nasm clang lld mtools xorriso qemu-system-x86 ovmf
 
       - name: Build SwanOS image
         run: make clean && make
+
+      - name: Run automated test suite
+        run: make test
 
       - name: Extract and verify artifacts
         env:

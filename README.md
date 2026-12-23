@@ -78,6 +78,7 @@ SwanOS uses hybrid NASM assembly and freestanding C/C++ (Clang + `lld-link`) as 
 | `src/graphics/cube.asm` | Pure assembly SSE2 + x87 3D spinning cube renderer with shading and edges. |
 | `src/lib/font.asm` | `8×8` ASCII bitmap font (`0x20`–`0x7E`, bit 0 leftmost). |
 | `src/lib/strings.asm` | Null-terminated message strings (`msg_hello`, `msg_swanos`). |
+| `tests/run_tests.py` | Zero-dependency automated test suite (static PE32+/ISO checks, QEMU boots, COM1 invariants, framebuffer animation). |
 | `build/swanos.img` | Bootable 16 MB FAT disk image containing `/EFI/BOOT/BOOTX64.EFI` (built from source, git-ignored). |
 | `build/swanos.iso` | Hybrid GPT/El Torito UEFI ISO image for VMs and USB flashing (built from source, git-ignored). |
 | `LICENSE` | Repository license text. |
@@ -106,7 +107,13 @@ Boot with QEMU headless (for monitor-based checks such as `screendump` and `info
 make run-headless
 ```
 
-Verified locally: `make clean && make` produces `build/swanos.img` (`16,777,216` bytes) containing a `58,368`-byte PE32+ `BOOTX64.EFI` (`Machine=0x8664`, `Subsystem=10`, `EP=0x1000`, `.reloc` present with 4 `DIR64` entries). Under QEMU + OVMF at `1280×800`, the shaded 3D cube rotates smoothly above centered `SwanOS` text with zero flicker, and COM1 logs confirm GDT, IDT, PMM, VMM, and the C/C++ runtime initialize cleanly.
+Run the automated test suite (static artifact/PE32+/ISO checks, headless QEMU boots for `.img`, `.iso`, and 512 MiB RAM scaling, COM1 self-tests, and GOP framebuffer animation check):
+
+```bash
+make test
+```
+
+Verified locally: `make clean && make && make test` produces `build/swanos.img` (`16,777,216` bytes) containing a `64,000`-byte PE32+ `BOOTX64.EFI` (`Machine=0x8664`, `Subsystem=10`, `EP=0x1000`, `.reloc` present with 4 `DIR64` entries) and passes `8/8` automated checks across artifact layout, QEMU boots (`.img`, `.iso`, `512M`), COM1 self-tests, and GOP framebuffer animation.
 
 ## Transparency
 

@@ -56,7 +56,7 @@ QEMU_FLAGS      := $(QEMU_BASE_FLAGS) \
 QEMU_ISO_FLAGS  := $(QEMU_BASE_FLAGS) \
                    -drive format=raw,media=cdrom,readonly=on,file=$(ISO)
 
-.PHONY: all iso run run-iso run-headless clean
+.PHONY: all iso run run-iso run-headless test test-fast clean
 
 all: $(IMAGE) $(ISO)
 
@@ -115,6 +115,14 @@ run-headless: $(IMAGE)
 	@mkdir -p $(TMP_DIR)
 	@cp $(OVMF_VARS) $(VARS_TMP)
 	$(QEMU) $(QEMU_FLAGS) -display none -serial stdio
+
+test: $(IMAGE) $(ISO)
+	python3 tests/run_tests.py \
+		$(if $(filter command line environment,$(origin OVMF_CODE)),--ovmf-code $(OVMF_CODE)) \
+		$(if $(filter command line environment,$(origin OVMF_VARS)),--ovmf-vars $(OVMF_VARS))
+
+test-fast: $(IMAGE) $(ISO)
+	python3 tests/run_tests.py --skip-qemu
 
 clean:
 	@rm -rf $(BUILD_DIR) $(TMP_DIR)
