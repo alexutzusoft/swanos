@@ -2,6 +2,7 @@
 #include "drivers/ac97.h"
 #include "drivers/i2c/i2c_hid.h"
 #include "drivers/ps2.h"
+#include "drivers/rtc.h"
 #include "drivers/usb/usb.h"
 #include "gui/gfx.h"
 #include "gui/gui.h"
@@ -319,6 +320,25 @@ extern "C" void kernel_c_init(void) {
                                            : "ps2: keyboard OK, mouse N/A\n");
     } else {
         serial_write_str("ps2: init failed\n");
+    }
+
+    if (rtc_init()) {
+        rtc_time_t rtc_now = {};
+        char iso_buf[24];
+        char cent_buf[16];
+        if (rtc_get_time(&rtc_now)) {
+            rtc_format_iso(&rtc_now, iso_buf, sizeof(iso_buf));
+        } else {
+            fmt_copy(iso_buf, sizeof(iso_buf), "0000-00-00 00:00:00");
+        }
+        fmt_u64_hex(cent_buf, sizeof(cent_buf), rtc_get_century_reg(), true);
+        serial_write_str("rtc: ");
+        serial_write_str(iso_buf);
+        serial_write_str(" UTC (century=");
+        serial_write_str(cent_buf);
+        serial_write_str(", irq8=UIE)\n");
+    } else {
+        serial_write_str("rtc: init failed\n");
     }
 
     irq_enable();

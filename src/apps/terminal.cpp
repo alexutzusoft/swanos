@@ -1,6 +1,7 @@
 #include "apps/apps.h"
 #include "arch/irq.h"
 #include "drivers/ac97.h"
+#include "drivers/rtc.h"
 #include "gui/gfx.h"
 #include "kernel/swanos.h"
 #include "mm/heap.h"
@@ -132,6 +133,7 @@ void cmd_help(void) {
     term_push_line("ver            show SwanOS version", LINE_MUTED);
     term_push_line("mem            PMM, VMM, and heap stats", LINE_MUTED);
     term_push_line("uptime         show HH:MM:SS uptime", LINE_MUTED);
+    term_push_line("date           show UTC date and time", LINE_MUTED);
     term_push_line("echo <text>    print text", LINE_MUTED);
     term_push_line("open <app>     welcome status terminal calc notes clock", LINE_MUTED);
     term_push_line("beep [hz] [ms] play sine tone", LINE_MUTED);
@@ -190,6 +192,20 @@ void cmd_uptime(void) {
     fmt_append_u64_dec_pad(buf, sizeof(buf), mins, 2, '0');
     fmt_append_char(buf, sizeof(buf), ':');
     fmt_append_u64_dec_pad(buf, sizeof(buf), secs, 2, '0');
+    term_push_line(buf, LINE_ACCENT);
+}
+
+void cmd_date(void) {
+    rtc_time_t now = {};
+    if (!rtc_get_time(&now)) {
+        term_push_line("RTC not available.", LINE_MUTED);
+        return;
+    }
+    char iso[24];
+    rtc_format_iso(&now, iso, sizeof(iso));
+    char buf[kLineCols];
+    fmt_copy(buf, sizeof(buf), iso);
+    fmt_append(buf, sizeof(buf), " UTC");
     term_push_line(buf, LINE_ACCENT);
 }
 
@@ -393,6 +409,8 @@ void term_exec(const char *raw) {
         cmd_mem();
     } else if (str_eq_ci(verb, "uptime")) {
         cmd_uptime();
+    } else if (str_eq_ci(verb, "date")) {
+        cmd_date();
     } else if (str_eq_ci(verb, "echo")) {
         term_push_line(arg, LINE_NORMAL);
     } else if (str_eq_ci(verb, "open")) {

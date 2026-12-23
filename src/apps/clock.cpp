@@ -1,12 +1,13 @@
 #include "apps/apps.h"
 #include "arch/irq.h"
+#include "drivers/rtc.h"
 #include "gui/gfx.h"
 
 namespace {
 
 constexpr uint32_t kClockBg = 0x000F131BU;
 constexpr int      kWinW    = 270;
-constexpr int      kWinH    = 184;
+constexpr int      kWinH    = 224;
 
 struct ClockState {
     bool     running;
@@ -52,12 +53,32 @@ void on_clock_paint(Window *, int cx, int cy, int cw, int) {
     const int dx = cx + 14;
     const int dy = cy + 12;
     const int dw = cw - 28;
-    const int dh = 92;
+    const int dh = 130;
 
     gfx_fill_rect(dx, dy, dw, dh, kClockBg);
     gfx_draw_rect(dx, dy, dw, dh, GUI_COLOR_BORDER_INACT);
 
-    // Row 1: system uptime HH:MM:SS.
+    // Row 1: live RTC UTC date and wall-clock time.
+    rtc_time_t now = {};
+    char date_buf[16];
+    char time_buf[16];
+    if (rtc_get_time(&now)) {
+        rtc_format_date(&now, date_buf, sizeof(date_buf));
+        rtc_format_time(&now, time_buf, sizeof(time_buf));
+    } else {
+        fmt_copy(date_buf, sizeof(date_buf), "---- -- --");
+        fmt_copy(time_buf, sizeof(time_buf), "--:--:--");
+    }
+
+    gfx_draw_text(dx + 12, dy + 10, "UTC", GUI_COLOR_TEXT_DIM, 1);
+    const int date_w = gfx_text_width(date_buf, 1);
+    gfx_draw_text(dx + dw - 12 - date_w, dy + 10, date_buf, GUI_COLOR_TEXT_MUTED, 1);
+    const int time_w = gfx_text_width(time_buf, 2);
+    gfx_draw_text(dx + dw - 12 - time_w, dy + 26, time_buf, GUI_COLOR_ACCENT_LIGHT, 2);
+
+    gfx_draw_hline(dx + 10, dy + 52, dw - 20, GUI_COLOR_BORDER_INACT);
+
+    // Row 2: system uptime HH:MM:SS.
     const uint64_t up_s = pit_get_uptime_ms() / 1000ULL;
     const uint64_t hrs  = up_s / 3600ULL;
     const uint64_t mins = (up_s % 3600ULL) / 60ULL;
@@ -71,13 +92,13 @@ void on_clock_paint(Window *, int cx, int cy, int cw, int) {
     fmt_append_char(up_buf, sizeof(up_buf), ':');
     fmt_append_u64_dec_pad(up_buf, sizeof(up_buf), secs, 2, '0');
 
-    gfx_draw_text(dx + 12, dy + 19, "UPTIME", GUI_COLOR_TEXT_DIM, 1);
+    gfx_draw_text(dx + 12, dy + 68, "UPTIME", GUI_COLOR_TEXT_DIM, 1);
     const int up_w = gfx_text_width(up_buf, 2);
-    gfx_draw_text(dx + dw - 12 - up_w, dy + 15, up_buf, GUI_COLOR_TEXT, 2);
+    gfx_draw_text(dx + dw - 12 - up_w, dy + 64, up_buf, GUI_COLOR_TEXT, 2);
 
-    gfx_draw_hline(dx + 10, dy + 46, dw - 20, GUI_COLOR_BORDER_INACT);
+    gfx_draw_hline(dx + 10, dy + 90, dw - 20, GUI_COLOR_BORDER_INACT);
 
-    // Row 2: stopwatch MM:SS.t.
+    // Row 3: stopwatch MM:SS.t.
     const uint64_t sw_ms     = stopwatch_ms();
     const uint64_t sw_s      = sw_ms / 1000ULL;
     const uint64_t sw_mins   = (sw_s / 60ULL) % 100ULL;
@@ -92,9 +113,9 @@ void on_clock_paint(Window *, int cx, int cy, int cw, int) {
     fmt_append_char(sw_buf, sizeof(sw_buf), '.');
     fmt_append_u64_dec(sw_buf, sizeof(sw_buf), sw_tenths);
 
-    gfx_draw_text(dx + 12, dy + 65, "TIMER", GUI_COLOR_TEXT_DIM, 1);
+    gfx_draw_text(dx + 12, dy + 106, "TIMER", GUI_COLOR_TEXT_DIM, 1);
     const int sw_w = gfx_text_width(sw_buf, 2);
-    gfx_draw_text(dx + dw - 12 - sw_w, dy + 61, sw_buf, GUI_COLOR_ACCENT, 2);
+    gfx_draw_text(dx + dw - 12 - sw_w, dy + 102, sw_buf, GUI_COLOR_ACCENT, 2);
 }
 
 } // namespace
@@ -115,7 +136,7 @@ Window *app_clock_create(void) {
     g_clock_win->on_paint = on_clock_paint;
     gui_hide_window(g_clock_win);
 
-    g_btn_toggle = gui_add_button(g_clock_win, 14,  114, 114, 30, "Start", on_clock_toggle);
-    gui_add_button(g_clock_win, 140, 114, 114, 30, "Reset", on_clock_reset);
+    g_btn_toggle = gui_add_button(g_clock_win, 14,  152, 114, 30, "Start", on_clock_toggle);
+    gui_add_button(g_clock_win, 140, 152, 114, 30, "Reset", on_clock_reset);
     return g_clock_win;
 }

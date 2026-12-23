@@ -98,6 +98,8 @@ class BootMetrics:
     heap_base: int
     heap_mapped: int
     heap_free: int
+    rtc_iso: str
+    rtc_century_reg: int
     irq_ticks: int
     serial_log: str
 
@@ -435,6 +437,11 @@ def parse_and_verify_boot_log(log: str, expected_version: str) -> BootMetrics:
         ),
         ("heap_ok", r"heap: self-test OK"),
         ("ps2", r"ps2: keyboard OK, mouse OK"),
+        (
+            "rtc",
+            r"rtc: (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) "
+            r"UTC \(century=(0x[0-9A-Fa-f]+), irq8=UIE\)",
+        ),
         ("irq_init", r"irq: PIC remapped \(0x20-0x2F\), PIT Ch0 100 Hz, sti OK"),
         ("irq_ok", r"irq: ticks=(0x[0-9A-Fa-f]+) self-test OK"),
         ("audio", r"audio: AC97 (ready \(48000 Hz 16-bit stereo\)|not found)"),
@@ -510,6 +517,32 @@ def parse_and_verify_boot_log(log: str, expected_version: str) -> BootMetrics:
             f"expected 0 < heap.free (0x{heap_free:X}) < heap.mapped (0x{heap_mapped:X})"
         )
 
+    rtc_year = int(captured["rtc"].group(1))
+    rtc_month = int(captured["rtc"].group(2))
+    rtc_day = int(captured["rtc"].group(3))
+    rtc_hour = int(captured["rtc"].group(4))
+    rtc_min = int(captured["rtc"].group(5))
+    rtc_sec = int(captured["rtc"].group(6))
+    rtc_century_reg = int(captured["rtc"].group(7), 16)
+    if not (1970 <= rtc_year <= 2099):
+        raise TestFailure(f"RTC year out of range: {rtc_year}")
+    if not (1 <= rtc_month <= 12):
+        raise TestFailure(f"RTC month out of range: {rtc_month}")
+    if not (1 <= rtc_day <= 31):
+        raise TestFailure(f"RTC day out of range: {rtc_day}")
+    if not (0 <= rtc_hour <= 23):
+        raise TestFailure(f"RTC hour out of range: {rtc_hour}")
+    if not (0 <= rtc_min <= 59):
+        raise TestFailure(f"RTC minute out of range: {rtc_min}")
+    if not (0 <= rtc_sec <= 59):
+        raise TestFailure(f"RTC second out of range: {rtc_sec}")
+    if not (0x00 <= rtc_century_reg <= 0x7F):
+        raise TestFailure(f"RTC century register out of range: 0x{rtc_century_reg:X}")
+    rtc_iso = (
+        f"{rtc_year:04d}-{rtc_month:02d}-{rtc_day:02d} "
+        f"{rtc_hour:02d}:{rtc_min:02d}:{rtc_sec:02d}"
+    )
+
     irq_ticks = int(captured["irq_ok"].group(1), 16)
     if irq_ticks < 3:
         raise TestFailure(f"expected irq_ticks >= 3, got {irq_ticks}")
@@ -533,6 +566,8 @@ def parse_and_verify_boot_log(log: str, expected_version: str) -> BootMetrics:
         heap_base=heap_base,
         heap_mapped=heap_mapped,
         heap_free=heap_free,
+        rtc_iso=rtc_iso,
+        rtc_century_reg=rtc_century_reg,
         irq_ticks=irq_ticks,
         serial_log=log,
     )
@@ -1093,7 +1128,8 @@ def main(argv: list[str]) -> int:
                         detail=(
                             f"pmm_total={metrics_256m.pmm_total:,} pg, "
                             f"vmm_mapped={metrics_256m.vmm_mapped:,} pg, "
-                            f"heap OK, irq_ticks={metrics_256m.irq_ticks}"
+                            f"heap OK, rtc={metrics_256m.rtc_iso} UTC, "
+                            f"irq_ticks={metrics_256m.irq_ticks}"
                         ),
                     )
                 )

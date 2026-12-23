@@ -1,6 +1,7 @@
 #include "gui/gui.h"
 #include "apps/apps.h"
 #include "arch/irq.h"
+#include "drivers/rtc.h"
 #include "gui/gfx.h"
 #include "kernel/swanos.h"
 #include "mm/heap.h"
@@ -502,19 +503,14 @@ void draw_taskbar(void) {
         px += pill_w + kTaskbarPillGap;
     }
 
-    // Right status area: version + live HH:MM:SS uptime.
-    const uint64_t total_s = pit_get_uptime_ms() / 1000ULL;
-    const uint64_t hrs  = total_s / 3600ULL;
-    const uint64_t mins = (total_s % 3600ULL) / 60ULL;
-    const uint64_t secs = total_s % 60ULL;
-
+    // Right status area: version + live RTC UTC HH:MM:SS clock.
+    rtc_time_t now = {};
     char clock_buf[24];
-    fmt_copy(clock_buf, sizeof(clock_buf), "");
-    fmt_append_u64_dec_pad(clock_buf, sizeof(clock_buf), hrs, 2, '0');
-    fmt_append_char(clock_buf, sizeof(clock_buf), ':');
-    fmt_append_u64_dec_pad(clock_buf, sizeof(clock_buf), mins, 2, '0');
-    fmt_append_char(clock_buf, sizeof(clock_buf), ':');
-    fmt_append_u64_dec_pad(clock_buf, sizeof(clock_buf), secs, 2, '0');
+    if (rtc_get_time(&now)) {
+        rtc_format_time(&now, clock_buf, sizeof(clock_buf));
+    } else {
+        fmt_copy(clock_buf, sizeof(clock_buf), "--:--:--");
+    }
 
     const int clock_w = gfx_text_width(clock_buf, 1);
     const int clock_x = sw - 14 - clock_w;
