@@ -65,6 +65,9 @@ SwanOS uses hybrid NASM assembly and freestanding C/C++ (Clang + `lld-link`) as 
 | `src/arch/idt.asm` | 256-entry 64-bit IDT and CPU exception handlers (serial + screen dump). |
 | `src/mm/pmm.asm` | `4 KiB` physical page frame bitmap allocator consuming UEFI conventional memory. |
 | `src/mm/vmm.asm` | 4-level x86-64 paging (`PML4`–`PT`, `4 KiB` pages) with SwanOS-owned `CR3`. |
+| `src/mm/heap.h` | Kernel heap API (`kmalloc`, `kcalloc`, `krealloc`, `kfree`, `heap_get_stats`). |
+| `src/mm/heap.c` | Freestanding doubly-linked 16-byte aligned kernel heap with coalescing and growth. |
+| `src/mm/new.cpp` | Global freestanding C++ `operator new`/`delete` backed by the kernel heap. |
 | `src/kernel/kernel.asm` | Kernel entry: initializes framebuffer & cube, draws title, runs 60 FPS loop. |
 | `src/kernel/swanos.h` | Freestanding C/C++ header declaring exported NASM kernel interfaces (`extern "C"`). |
 | `src/kernel/runtime.c` | Freestanding C11 implementations of `memset`, `memcpy`, `memmove`, and `memcmp`. |

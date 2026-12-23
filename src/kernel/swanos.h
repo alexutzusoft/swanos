@@ -19,6 +19,11 @@ uint64_t pmm_get_used_pages(void);
 uint64_t pmm_alloc_page(void);
 void     pmm_free_page(uint64_t phys_addr);
 
+/* Page size and VMM leaf PTE flag constants */
+#define SWANOS_PAGE_SIZE 0x1000ULL
+#define VMM_PTE_PRESENT  (1ULL << 0)
+#define VMM_PTE_WRITABLE (1ULL << 1)
+
 /* Virtual Memory Manager (VMM) */
 uint64_t vmm_get_pml4(void);
 uint64_t vmm_get_pt_pages(void);
