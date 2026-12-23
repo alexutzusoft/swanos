@@ -27,7 +27,7 @@ constexpr uint32_t GUI_COLOR_BTN_PRESS    = 0x0019202EU;
 constexpr uint32_t GUI_COLOR_SHADOW       = 0x000A0D13U;
 
 constexpr int GUI_MAX_WINDOWS = 16;
-constexpr int GUI_MAX_WIDGETS = 12;
+constexpr int GUI_MAX_WIDGETS = 24;
 constexpr int GUI_TITLE_MAX   = 48;
 constexpr int GUI_LABEL_MAX   = 64;
 constexpr int GUI_TITLE_H     = 28;
@@ -84,6 +84,8 @@ Window *gui_create_window(const char *title, int x, int y, int w, int h, bool cl
 void    gui_focus_window(Window *win);
 void    gui_show_window(Window *win);
 void    gui_hide_window(Window *win);
+void    gui_launch_or_focus(Window *win);
+Window *gui_find_window(const char *title);
 Window *gui_active_window(void);
 
 /* Basic child widgets (coordinates relative to window client area). */

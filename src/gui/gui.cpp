@@ -1,4 +1,5 @@
 #include "gui/gui.h"
+#include "apps/apps.h"
 #include "arch/irq.h"
 #include "gui/gfx.h"
 #include "kernel/swanos.h"
@@ -38,11 +39,9 @@ int      g_press_btn_idx = -1;
 bool     g_has_last_key  = false;
 key_event_t g_last_key   = {};
 
-// Built-in desktop windows & widget handles.
+// Built-in desktop windows.
 Window  *g_welcome_win   = nullptr;
 Window  *g_status_win    = nullptr;
-Widget  *g_ping_label    = nullptr;
-uint64_t g_ping_count    = 0;
 
 struct ClientRect {
     int x;
@@ -116,28 +115,22 @@ int taskbar_pill_width(void) {
 void compute_default_layout(int *wx, int *wy, int *ww, int *wh,
                             int *sx, int *sy, int *sw, int *sh) {
     const int scr_w = gfx_width();
-    const int scr_h = gfx_height();
-    const int desk_h = (scr_h > GUI_TASKBAR_H) ? (scr_h - GUI_TASKBAR_H) : scr_h;
 
-    *ww = 390;
-    *wh = 224;
+    *ww = 420;
+    *wh = 238;
     *sw = 420;
-    *sh = 258;
+    *sh = 238;
     constexpr int kGap = 28;
     const int total_w = *ww + kGap + *sw;
-    const int max_h = (*wh > *sh) ? *wh : *sh;
 
     int start_x = (scr_w - total_w) / 2;
     if (start_x < 16) {
         start_x = 16;
     }
-    int start_y = (desk_h - max_h) / 2 - 12;
-    if (start_y < 16) {
-        start_y = 16;
-    }
+    const int start_y = 126;
 
     *wx = start_x;
-    *wy = start_y + 12;
+    *wy = start_y;
     *sx = start_x + *ww + kGap;
     *sy = start_y;
 }
@@ -146,26 +139,10 @@ void compute_default_layout(int *wx, int *wy, int *ww, int *wh,
  * Built-in window callbacks
  * ------------------------------------------------------------------------- */
 
-void update_ping_label(void) {
-    if (!g_ping_label) {
-        return;
-    }
-    char buf[GUI_LABEL_MAX];
-    fmt_copy(buf, sizeof(buf), "Ping count: ");
-    fmt_append_u64_dec(buf, sizeof(buf), g_ping_count);
-    gui_set_widget_text(g_ping_label, buf);
-}
-
-void on_welcome_ping(Window *, void *) {
-    ++g_ping_count;
-    update_ping_label();
-    gui_mark_dirty();
-}
-
-void on_welcome_open_status(Window *, void *) {
-    if (g_status_win) {
-        gui_show_window(g_status_win);
-        gui_focus_window(g_status_win);
+void on_welcome_launch(Window *, void *user_data) {
+    const char *name = static_cast<const char *>(user_data);
+    if (name) {
+        app_open_by_name(name);
     }
 }
 
@@ -190,15 +167,19 @@ void on_welcome_reset(Window *, void *) {
         g_status_win->visible = true;
         g_status_win->minimized = false;
     }
-    if (g_welcome_win) {
+    apps_reset_layout();
+    if (Window *term = gui_find_window("Terminal")) {
+        clamp_window_pos(term);
+        gui_focus_window(term);
+    } else if (g_welcome_win) {
         gui_focus_window(g_welcome_win);
     }
     gui_mark_dirty();
 }
 
 void on_welcome_paint(Window *, int cx, int cy, int cw, int) {
-    // Crisp hairline divider separating intro/counter from action buttons.
-    gfx_draw_hline(cx + 18, cy + 128, cw - 36, GUI_COLOR_BORDER_INACT);
+    // Crisp hairline divider separating intro from launcher buttons.
+    gfx_draw_hline(cx + 18, cy + 98, cw - 36, GUI_COLOR_BORDER_INACT);
 }
 
 void on_status_paint(Window *, int cx, int cy, int cw, int ch) {
@@ -341,21 +322,18 @@ void on_status_paint(Window *, int cx, int cy, int cw, int ch) {
 
 void draw_desktop(void) {
     const int sw = gfx_width();
-    const int sh = gfx_height();
-    const int desk_h = (sh > GUI_TASKBAR_H) ? (sh - GUI_TASKBAR_H) : sh;
 
     gfx_reset_clip();
     gfx_clear(GUI_COLOR_BG);
 
-    // Subtle centered watermark in the open upper area above the default windows.
+    // Subtle centered watermark in the open sky band above the default windows.
     static constexpr char kWatermark[] = "SwanOS";
     const int wm_scale = 4;
     const int wm_w = gfx_text_width(kWatermark, wm_scale);
     const int wm_h = gfx_text_height(wm_scale);
     const int wm_x = (sw - wm_w) / 2;
-    int wm_y = (desk_h - wm_h) / 5;
-    if (wm_y < 24) wm_y = 24;
-    gfx_draw_text(wm_x, wm_y, kWatermark, GUI_COLOR_WATERMARK, wm_scale);
+    const int wm_y = (126 - wm_h) / 2;
+    gfx_draw_text(wm_x, (wm_y >= 16) ? wm_y : 16, kWatermark, GUI_COLOR_WATERMARK, wm_scale);
 }
 
 void draw_window(Window *win, bool is_active) {
@@ -611,7 +589,6 @@ bool gui_init(void) {
     g_press_btn_win = nullptr;
     g_press_btn_idx = -1;
     g_has_last_key = false;
-    g_ping_count = 0;
 
     mouse_state_t ms = {};
     mouse_get_state(&ms);
@@ -636,17 +613,25 @@ bool gui_init(void) {
     }
     g_welcome_win->on_paint = on_welcome_paint;
 
-    gui_add_label(g_welcome_win, 18, 18, "SwanOS Desktop", GUI_COLOR_TEXT, 2);
-    gui_add_label(g_welcome_win, 18, 44, "Freestanding x86-64 window manager", GUI_COLOR_ACCENT_LIGHT, 1);
-    gui_add_label(g_welcome_win, 18, 66, "Drag title bars to move windows.", GUI_COLOR_TEXT_MUTED, 1);
-    gui_add_label(g_welcome_win, 18, 82, "Click taskbar pills to focus or restore.", GUI_COLOR_TEXT_MUTED, 1);
-    g_ping_label = gui_add_label(g_welcome_win, 18, 108, "Ping count: 0", GUI_COLOR_TEXT, 1);
+    gui_add_label(g_welcome_win, 18, 14, "SwanOS Desktop", GUI_COLOR_TEXT, 2);
+    gui_add_label(g_welcome_win, 18, 40, "Freestanding x86-64 window manager", GUI_COLOR_ACCENT_LIGHT, 1);
+    gui_add_label(g_welcome_win, 18, 58, "Drag title bars. Type in Terminal.", GUI_COLOR_TEXT_MUTED, 1);
+    gui_add_label(g_welcome_win, 18, 74, "Click taskbar pills or buttons below.", GUI_COLOR_TEXT_MUTED, 1);
 
-    gui_add_button(g_welcome_win, 18,  144, 106, 30, "Ping",   on_welcome_ping);
-    gui_add_button(g_welcome_win, 140, 144, 106, 30, "Status", on_welcome_open_status);
-    gui_add_button(g_welcome_win, 262, 144, 106, 30, "Reset",  on_welcome_reset);
+    gui_add_button(g_welcome_win, 18,  114, 118, 32, "Terminal", on_welcome_launch,
+                   const_cast<char *>("terminal"));
+    gui_add_button(g_welcome_win, 150, 114, 118, 32, "Calc",     on_welcome_launch,
+                   const_cast<char *>("calc"));
+    gui_add_button(g_welcome_win, 282, 114, 118, 32, "Notes",    on_welcome_launch,
+                   const_cast<char *>("notes"));
 
-    gui_focus_window(g_welcome_win);
+    gui_add_button(g_welcome_win, 18,  158, 118, 32, "Clock",    on_welcome_launch,
+                   const_cast<char *>("clock"));
+    gui_add_button(g_welcome_win, 150, 158, 118, 32, "Status",   on_welcome_launch,
+                   const_cast<char *>("status"));
+    gui_add_button(g_welcome_win, 282, 158, 118, 32, "Reset",    on_welcome_reset);
+
+    apps_init();
     g_active = true;
     g_dirty = true;
     g_last_tick = pit_get_ticks();
@@ -739,6 +724,36 @@ void gui_hide_window(Window *win) {
         g_press_btn_idx = -1;
     }
     g_dirty = true;
+}
+
+void gui_launch_or_focus(Window *win) {
+    if (!win) {
+        return;
+    }
+    gui_show_window(win);
+    gui_focus_window(win);
+}
+
+Window *gui_find_window(const char *title) {
+    if (!title) {
+        return nullptr;
+    }
+    for (int i = 0; i < g_win_count; ++i) {
+        Window *w = g_windows[i];
+        if (!w) {
+            continue;
+        }
+        const char *a = w->title;
+        const char *b = title;
+        while (*a && *b && *a == *b) {
+            ++a;
+            ++b;
+        }
+        if (*a == '\0' && *b == '\0') {
+            return w;
+        }
+    }
+    return nullptr;
 }
 
 Window *gui_active_window(void) {

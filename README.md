@@ -1,5 +1,5 @@
 > [!IMPORTANT]
-> SwanOS is an early prototype. It boots into 64-bit long mode and opens a minimal interactive desktop with draggable windows, widgets, a software mouse cursor, and live system metrics.
+> SwanOS is an early prototype. It boots into 64-bit long mode and opens a minimal interactive desktop with draggable windows, a Terminal shell, Calculator, Notes, Clock, and live system metrics.
 
 # SwanOS — UEFI x86-64 OS (**NASM + C/C++**)
 
@@ -88,6 +88,11 @@ SwanOS uses hybrid NASM assembly and freestanding C/C++ (Clang + `lld-link`) as 
 | `src/gui/gfx.cpp` | Double-buffered back-buffer renderer, RGBX/BGRX encoder, software cursor, and fast present. |
 | `src/gui/gui.h` | Minimalistic desktop window manager, widget, and palette declarations. |
 | `src/gui/gui.cpp` | Heap-allocated windows, z-order, dragging, close/restore taskbar, buttons/labels, Welcome & Status windows. |
+| `src/apps/apps.h` | Built-in desktop app lifecycle, window constructors, and launcher declarations. |
+| `src/apps/terminal.cpp` | Terminal emulator with scrollback, history, blinking cursor, and built-in shell commands. |
+| `src/apps/calculator.cpp` | 64-bit signed integer calculator with 4×5 button grid and keyboard support. |
+| `src/apps/notes.cpp` | In-memory multi-line text editor with caret navigation, scrolling, and status strip. |
+| `src/apps/clock.cpp` | System uptime clock and Start/Pause/Reset stopwatch mini app. |
 | `src/lib/font.asm` | `8×8` ASCII bitmap font (`0x20`–`0x7E`, bit 0 leftmost). |
 | `src/lib/strings.asm` | Null-terminated message strings (`msg_hello`, `msg_swanos`). |
 | `tests/run_tests.py` | Zero-dependency automated test suite (static PE32+/ISO checks, QEMU boots, COM1 invariants, framebuffer animation). |
@@ -125,7 +130,7 @@ Run the automated test suite (static artifact/PE32+/ISO checks, headless QEMU bo
 make test
 ```
 
-Verified locally: `make clean && make && make test` produces `build/swanos.img` (`16,777,216` bytes) containing a `93,696`-byte PE32+ `BOOTX64.EFI` (`Machine=0x8664`, `Subsystem=10`, `EP=0x1000`, `.reloc` present with 4 `DIR64` entries) and passes `9/9` automated checks across artifact layout, QEMU boots (`.img`, `.iso`, `512M`), COM1 self-tests, live PS/2 keyboard + mouse input, and animated desktop rendering.
+Verified locally: `make clean && make && make test` produces `build/swanos.img` (`16,777,216` bytes) containing a `112,128`-byte PE32+ `BOOTX64.EFI` (`Machine=0x8664`, `Subsystem=10`, `EP=0x1000`, `.reloc` present with 24 `DIR64` entries) and passes `9/9` automated checks across artifact layout, QEMU boots (`.img`, `.iso`, `512M`), COM1 self-tests, live PS/2 keyboard + mouse input, and animated desktop rendering.
 
 ## Transparency
 
