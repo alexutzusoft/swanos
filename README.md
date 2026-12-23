@@ -107,7 +107,7 @@ Verified locally: `make clean && make` produces `build/swanos.img` (`16,777,216`
 
 ## Transparency
 
-AI (**Gemini** in **Antigravity**) is used as the primary development medium for SwanOS. This project is not "vibe-coded": every change is reviewed against a mandatory checklist by the developer (`alexutzusoft`) to ensure it meets standards, stays clean, and works properly.
+AI (**Gemini** in **Antigravity**) is used as the primary development medium for SwanOS. Because Gemini in Antigravity is very fast, releases come out quickly. Even with that speed, this project is not "vibe-coded": every change still goes through a mandatory checklist by the developer (`alexutzusoft`) to ensure it meets standards, stays clean, and works properly.
 
 ## Credits & Licenses
 
