@@ -62,6 +62,24 @@ msg_serial_pmm_test_ok:
 msg_serial_pmm_test_fail:
     db "pmm: self-test FAILED", 10, 0
 
+msg_serial_vmm:
+    db "vmm: pml4=", 0
+
+msg_serial_vmm_pt:
+    db " pt=", 0
+
+msg_serial_vmm_mapped:
+    db " mapped=", 0
+
+msg_serial_vmm_fail:
+    db "vmm: init failed", 10, 0
+
+msg_serial_vmm_test_ok:
+    db "vmm: self-test OK", 10, 0
+
+msg_serial_vmm_test_fail:
+    db "vmm: self-test FAILED", 10, 0
+
 msg_exc_banner:
     db 10, "*** SwanOS CPU EXCEPTION ***", 10, 0
 msg_exc_fb_title:

@@ -137,10 +137,122 @@ kernel_main:
     jne     .pmm_test_failed
     lea     rcx, [msg_serial_pmm_test_ok]
     call    serial_write_str
-    jmp     .pmm_done
+    jmp     .vmm_init
 
 .pmm_test_failed:
     lea     rcx, [msg_serial_pmm_test_fail]
+    call    serial_write_str
+    jmp     .pmm_done
+
+.vmm_init:
+    ; Initialize Virtual Memory Manager (4-level paging, SwanOS-owned CR3)
+    mov     rcx, r12
+    call    vmm_init
+    test    eax, eax
+    jnz     .vmm_ok
+    lea     rcx, [msg_serial_vmm_fail]
+    call    serial_write_str
+    jmp     .pmm_done
+
+.vmm_ok:
+    lea     rcx, [msg_serial_vmm]
+    call    serial_write_str
+    call    vmm_get_pml4
+    mov     rcx, rax
+    call    serial_write_hex64
+    lea     rcx, [msg_serial_vmm_pt]
+    call    serial_write_str
+    call    vmm_get_pt_pages
+    mov     rcx, rax
+    call    serial_write_hex64
+    lea     rcx, [msg_serial_vmm_mapped]
+    call    serial_write_str
+    call    vmm_get_mapped_pages
+    mov     rcx, rax
+    call    serial_write_hex64
+    lea     rcx, [msg_serial_nl]
+    call    serial_write_str
+
+    ; Non-destructive VMM self-test (no leaked test data frame)
+    xor     ebx, ebx                    ; ebx = 1 when all checks pass
+    xor     r14d, r14d                  ; r14 = test physical page
+    mov     r15, 0x0000004000000000     ; unused canonical test VA (256 GiB)
+
+    ; 1. Null page must be unmapped
+    xor     ecx, ecx
+    call    vmm_virt_to_phys
+    test    rax, rax
+    jnz     .vmm_test_done
+
+    ; 2. kernel_main must be identity-mapped
+    lea     rcx, [kernel_main]
+    mov     r13, rcx
+    call    vmm_virt_to_phys
+    cmp     rax, r13
+    jne     .vmm_test_done
+
+    ; 3. Framebuffer must be identity-mapped
+    mov     rcx, [fb_front]
+    mov     r13, rcx
+    call    vmm_virt_to_phys
+    cmp     rax, r13
+    jne     .vmm_test_done
+
+    ; 4. Allocate a frame, map at test VA, write via VA, read via phys, unmap
+    call    pmm_alloc_page
+    test    rax, rax
+    jz      .vmm_test_done
+    mov     r14, rax
+
+    mov     rcx, r15
+    mov     rdx, r14
+    mov     r8, VMM_PTE_PRESENT | VMM_PTE_WRITABLE
+    call    vmm_map_page
+    test    eax, eax
+    jz      .vmm_test_cleanup
+
+    mov     rcx, r15
+    call    vmm_virt_to_phys
+    cmp     rax, r14
+    jne     .vmm_test_unmap
+
+    mov     rax, 0x5357414E564D4D31     ; "SWANVMM1"
+    mov     [r15], rax
+    cmp     [r14], rax
+    jne     .vmm_test_unmap
+
+    mov     ebx, 1                      ; all checks passed so far
+
+.vmm_test_unmap:
+    mov     rcx, r15
+    call    vmm_unmap_page
+    test    eax, eax
+    jnz     .vmm_test_check_unmapped
+    xor     ebx, ebx
+    jmp     .vmm_test_cleanup
+
+.vmm_test_check_unmapped:
+    mov     rcx, r15
+    call    vmm_virt_to_phys
+    test    rax, rax
+    jz      .vmm_test_cleanup
+    xor     ebx, ebx
+
+.vmm_test_cleanup:
+    test    r14, r14
+    jz      .vmm_test_done
+    mov     rcx, r14
+    call    pmm_free_page
+
+.vmm_test_done:
+    test    ebx, ebx
+    jz      .vmm_test_failed
+    lea     rcx, [msg_serial_vmm_test_ok]
+    call    serial_write_str
+    jmp     .pmm_done
+
+.vmm_test_failed:
+    lea     rcx, [msg_serial_vmm_test_fail]
     call    serial_write_str
 
 .pmm_done:

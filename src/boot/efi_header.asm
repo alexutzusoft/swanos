@@ -106,6 +106,7 @@ text_start:
 %include "src/arch/gdt.asm"
 %include "src/arch/idt.asm"
 %include "src/mm/pmm.asm"
+%include "src/mm/vmm.asm"
 %include "src/kernel/kernel.asm"
 %include "src/drivers/framebuffer.asm"
 %include "src/drivers/serial.asm"
@@ -197,6 +198,13 @@ pmm_total_pages:    dq 0
 pmm_used_pages:     dq 0
 pmm_free_pages:     dq 0
 pmm_search_hint:    dq 0
+
+; Virtual Memory Manager (VMM) state
+    align 8, db 0
+vmm_pml4_phys:      dq 0
+vmm_pt_pages:       dq 0
+vmm_mapped_pages:   dq 0
+vmm_nx_supported:   db 0
 
 ; 3D cube geometry, constants, and animation state
     align 4, db 0
